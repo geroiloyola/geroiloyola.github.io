@@ -3,6 +3,8 @@ name: Deploy Portaless Hub to GitHub Pages
 on:
   push:
     branches: ["main"]
+  schedule:
+    - cron: '0 9 * * *' # 09:00 UTC diario (publica automáticamente posts cuyo publishAt ya venció)
   workflow_dispatch:
   schedule:
     - cron: '0 9 * * *' # 09:00 UTC diario: publica automáticamente posts cuyo publishAt ya venció
