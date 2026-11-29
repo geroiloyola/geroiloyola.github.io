@@ -8,27 +8,31 @@
 // PR D (llms.txt): cada post declara su version markdown con rel="alternate".
 import BaseLayout from "../../layouts/BaseLayout.astro";
 import { getCollection, render } from "astro:content";
-import { ecosystemPageTheme } from "../../lib/ecosystem-theme";
+import { ecosystemPageTheme, ecosystemPageThemeModes } from "../../lib/ecosystem-theme";
 import { isPubliclyPublishable } from "@portaless/deploy-engine/draft-filter";
 
-import { getSiteProfileConfig } from "../../lib/site-profile.mjs";
-import { publishedPosts } from "../../lib/llms-txt";
-import { getRepostLabel, getRepostMicroformatClass } from "../../lib/publications";
-import WebmentionsList from "../../components/WebmentionsList.astro";
-
 export async function getStaticPaths() {
-  const posts = publishedPosts(await getCollection("posts"));
+  const posts = await getCollection("posts", ({ id, data }) => isPubliclyPublishable({
+    slug: id,
+    draft: data.draft,
+    visibility: data.private ? "private" : "public",
+  }));
   return posts.map((post) => ({
     params: { slug: post.id },
     props: { post },
   }));
 }
 
+import { getSiteProfileConfig } from "../../lib/site-profile.mjs";
+import WebmentionsList from "../../components/WebmentionsList.astro";
+import { getRepostLabel, getRepostMicroformatClass } from "../../lib/publications";
+
 const { post } = Astro.props;
 const { Content } = await render(post);
 const profile = getSiteProfileConfig(process.env);
 const markdownUrl = `${import.meta.env.BASE_URL.replace(/\/$/, "")}/blog/${post.id}.md`;
 const pageTheme = ecosystemPageTheme();
+const pageThemeModes = ecosystemPageThemeModes();
 const repostOf = post.data.repostOf;
 const repostOrigin = repostOf?.origin || (() => {
   try {
@@ -38,10 +42,7 @@ const repostOrigin = repostOf?.origin || (() => {
   }
 })();
 ---
-<BaseLayout title={`${post.data.title} — Geroi Loyola`} description={post.data.description} markdownUrl={markdownUrl} pageTheme={pageTheme}>
-  <nav class="pub-breadcrumb" aria-label="Breadcrumb">
-    <a href={`${import.meta.env.BASE_URL}publications/`}>← Publications</a>
-  </nav>
+<BaseLayout title={`${post.data.title} — Portaless`} description={post.data.description} markdownUrl={markdownUrl} pageTheme={pageTheme} pageThemeModes={pageThemeModes}>
   <article class="h-entry">
     <h1 class="p-name">{post.data.title}</h1>
     <p class="badge">{post.data.pubDate.toLocaleDateString(profile.isDemo ? "es-CL" : "en-US")}</p>
