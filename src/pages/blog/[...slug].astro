@@ -8,7 +8,7 @@
 // PR D (llms.txt): cada post declara su version markdown con rel="alternate".
 import BaseLayout from "../../layouts/BaseLayout.astro";
 import { getCollection, render } from "astro:content";
-import { ecosystemPageTheme, ecosystemPageThemeModes } from "../../lib/ecosystem-theme";
+import { ecosystemPageTheme } from "../../lib/ecosystem-theme";
 import { isPubliclyPublishable } from "@portaless/deploy-engine/draft-filter";
 
 export async function getStaticPaths() {
@@ -24,23 +24,48 @@ export async function getStaticPaths() {
 }
 
 import { getSiteProfileConfig } from "../../lib/site-profile.mjs";
+import WebmentionsList from "../../components/WebmentionsList.astro";
+import { getRepostLabel, getRepostMicroformatClass } from "../../lib/publications";
 
 const { post } = Astro.props;
 const { Content } = await render(post);
 const profile = getSiteProfileConfig(process.env);
 const markdownUrl = `${import.meta.env.BASE_URL.replace(/\/$/, "")}/blog/${post.id}.md`;
 const pageTheme = ecosystemPageTheme();
-const pageThemeModes = ecosystemPageThemeModes();
+const repostOf = post.data.repostOf;
+const repostOrigin = repostOf?.origin || (() => {
+  try {
+    return repostOf?.url ? new URL(repostOf.url).hostname : "";
+  } catch {
+    return "";
+  }
+})();
 ---
-<BaseLayout title={`${post.data.title} — Geroi Loyola`} description={post.data.description} markdownUrl={markdownUrl} pageTheme={pageTheme} pageThemeModes={pageThemeModes}>
-  <nav class="pub-breadcrumb" aria-label="Breadcrumb">
-    <a href={`${import.meta.env.BASE_URL}publications/`}>← Publications</a>
-  </nav>
-  <article>
-    <h1>{post.data.title}</h1>
+<BaseLayout title={`${post.data.title} — Portaless`} description={post.data.description} markdownUrl={markdownUrl} pageTheme={pageTheme}>
+  <article class="h-entry">
+    <h1 class="p-name">{post.data.title}</h1>
     <p class="badge">{post.data.pubDate.toLocaleDateString(profile.isDemo ? "es-CL" : "en-US")}</p>
-    <Content />
+    {repostOf && (
+      <aside class="pub-repost-card" aria-label={getRepostLabel(repostOf.kind)}>
+        <p class="pub-repost-meta">
+          <span class="badge">{getRepostLabel(repostOf.kind)}</span>
+          {repostOrigin && <span class="badge">{repostOrigin}</span>}
+          {repostOf.did && <span class="badge" title={repostOf.did}>DID</span>}
+          {repostOf.author && <span> · {repostOf.author}</span>}
+        </p>
+        <p class="pub-repost-link">
+          <a class={getRepostMicroformatClass(repostOf.kind)} rel="noopener noreferrer" target="_blank" href={repostOf.url}>
+            {repostOf.title || repostOf.url}
+          </a>
+        </p>
+        {repostOf.excerpt && <blockquote class="pub-repost-excerpt">{repostOf.excerpt}</blockquote>}
+      </aside>
+    )}
+    <div class="e-content">
+      <Content />
+    </div>
   </article>
+  <WebmentionsList target={`/blog/${post.id}/`} />
   {profile.features.projections && (
     <aside class="projections-link">
       <p>

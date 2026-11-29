@@ -10,9 +10,10 @@
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { getCollection } from "astro:content";
 import { isPubliclyPublishable } from "@portaless/deploy-engine/draft-filter";
-import { ecosystemPageTheme, ecosystemPageThemeModes } from "../lib/ecosystem-theme";
+import { ecosystemPageTheme } from "../lib/ecosystem-theme";
 import { contentPageHref } from "../lib/routes";
 import { publishedPosts } from "../lib/llms-txt";
+import { getRepostLabel } from "../lib/publications";
 import type { Locale } from "../lib/i18n";
 import type { ElementNode, PageLayout } from "@portaless/visual-elements/types";
 
@@ -21,8 +22,8 @@ const { locale } = Astro.props;
 
 const COPY = {
   en: {
-    title: "Explore — Geroi Loyola",
-    description: "Browse by category the pages and publications of Geroi Loyola.",
+    title: "Explore — Portaless",
+    description: "Browse by category the sites, profiles, publications and documentation made with Portaless.",
     heading: "Explore",
     intro: "Everything this site publishes, grouped by category so you find it fast — you or an AI agent. The classification is automatic, from each page's content.",
     orderBy: "Order by",
@@ -34,8 +35,13 @@ const COPY = {
       confidence: "Witness consensus over the declared seq needs a node with functions/; showing the local order instead.",
       history: "Order by amount of evidence per subject needs attestations from a node with functions/; showing the local order instead.",
     },
+    nodeStatus: {
+      top: "Ordered by verified node signals (net attested score over the active window).",
+      confidence: "Ordered by Wilson lower-bound confidence from verified node signals.",
+      history: "Ordered by longitudinal stability and witness recurrence from verified node signals.",
+    },
     chips: { documentation: "Documentation", demoPages: "Demo Pages", demoShops: "Demo Shops", demoProfiles: "Demo Profiles", pages: "Pages", shops: "Shops", profiles: "Profiles", publications: "Publications" },
-    starterDescription: "Browse the pages and publications of Geroi Loyola.",
+    starterDescription: "Browse the pages and posts published by this Portaless site.",
     starterIntro: "Everything this site publishes, grouped automatically by content type.",
     docsHeading: "Documentation",
     docs: [
@@ -63,8 +69,8 @@ const COPY = {
     dateLocale: "en-US",
   },
   es: {
-    title: "Explore — Geroi Loyola",
-    description: "Explora por categoría las páginas y publicaciones de Geroi Loyola.",
+    title: "Explore — Portaless",
+    description: "Descubrí por categoría los sitios, perfiles, publicaciones y documentación hechos con Portaless.",
     heading: "Explore",
     intro: "Todo lo que este sitio publica, agrupado por categoría para que lo encuentres rápido — vos o un agente de IA. La clasificación es automática (por el contenido de cada página).",
     orderBy: "Order by",
@@ -75,6 +81,11 @@ const COPY = {
       top: "El puntaje bayesiano ponderado sobre la ventana declarada necesita atestaciones firmadas de un nodo con functions/; se muestra el orden local.",
       confidence: "El consenso de testigos sobre el seq declarado necesita un nodo con functions/; se muestra el orden local.",
       history: "El orden por cantidad de evidencia por sujeto necesita atestaciones de un nodo con functions/; se muestra el orden local.",
+    },
+    nodeStatus: {
+      top: "Ordenado por señales verificadas del nodo (puntaje neto en la ventana activa).",
+      confidence: "Ordenado por límite inferior de Wilson sobre señales verificadas del nodo.",
+      history: "Ordenado por estabilidad longitudinal y recurrencia de testigos del nodo.",
     },
     chips: { documentation: "Documentation", demoPages: "Demo Pages", demoShops: "Demo Shops", demoProfiles: "Demo Profiles", pages: "Páginas", shops: "Tiendas", profiles: "Perfiles", publications: "Publications" },
     starterDescription: "Explorá las páginas y publicaciones de este sitio Portaless.",
@@ -113,7 +124,6 @@ const profile = getSiteProfileConfig(process.env);
 const c = COPY[locale];
 const base = import.meta.env.BASE_URL;
 const pageTheme = ecosystemPageTheme();
-const pageThemeModes = ecosystemPageThemeModes();
 const homeLayout = loadHomeLayout(profile.id, locale === "es" && profile.features.esRoutes ? "es" : "en");
 
 const pages = loadContentPages(profile.id)
@@ -143,6 +153,12 @@ const demoProfiles = pages.filter((p) => kindOf(p) === "profile");
 // La fuente sigue siendo el Markdown de docs/ (el sitio es su proyeccion), asi
 // que estos destacados apuntan a la ruta interna. "Architecture" no tiene un
 // doc exacto publicado; se apunta al doc de arquitectura del ecosistema.
+const DOC_KEY: Record<string, string> = {
+  "Install in 10 minutes": "/docs/first-steps/",
+  "Self-hosting": "/docs/self-hosting/",
+  "Protocol APW": "/docs/protocol-apw/",
+  Architecture: "/docs/ecosystem-boundaries/",
+};
 const DOC_HREF: Record<string, string> = {
   "Install in 10 minutes": `${base}docs/first-steps/`,
   "Self-hosting": `${base}docs/self-hosting/`,
@@ -150,12 +166,13 @@ const DOC_HREF: Record<string, string> = {
   Architecture: `${base}docs/ecosystem-boundaries/`,
 };
 
+const exploreEndpoint = `${base}explore.json`;
 const trustHref = `${base}trust/`;
 const repoHref = "https://github.com/geroiloyola/portaless";
 const buildAsOf = new Date().toISOString();
 const windowDays = 30;
 const RANKING_FILTERS = ["top", "confidence", "recents", "new", "old", "history"] as const;
-const notesJson = JSON.stringify(c.status);
+const notesJson = JSON.stringify({ local: c.status, node: c.nodeStatus });
 const exploreDescription = profile.isDemo ? c.description : c.starterDescription;
 const exploreIntro = profile.isDemo ? c.intro : c.starterIntro;
 const pagesLabel = profile.isDemo ? c.chips.demoPages : c.chips.pages;
@@ -225,9 +242,25 @@ const scopeItems: Array<{ value: string; label: string }> = [
 ];
 ---
 
-<BaseLayout title={c.title} description={exploreDescription} pageTheme={pageTheme} pageThemeModes={pageThemeModes} lang={locale} alternatePath={profile.features.esRoutes ? "/explore/" : undefined}>
+<BaseLayout title={c.title} description={exploreDescription} pageTheme={pageTheme} lang={locale} alternatePath={profile.features.esRoutes ? "/explore/" : undefined}>
   <h1>{c.heading}</h1>
   <p class="explore-intro">{exploreIntro}</p>
+
+  <form role="search" class="explore-search" id="explore-search-form" data-search-index={`${base}search-index.json`}>
+    <label class="explore-order-label" for="explore-search-input">{locale === "es" ? "Buscar" : "Search"}</label>
+    <input
+      type="search"
+      id="explore-search-input"
+      name="q"
+      class="explore-search-input"
+      placeholder={locale === "es" ? "Filtrar Páginas y Publications..." : "Filter Pages and Publications..."}
+      autocomplete="off"
+      maxlength="120"
+    />
+    <a class="explore-search-link" href={`${base}search/`}>
+      {locale === "es" ? "Búsqueda completa" : "Full search"}
+    </a>
+  </form>
 
   <div class="explore-scope">
     <span class="explore-order-label">{scopeLabelText}</span>
@@ -248,7 +281,7 @@ const scopeItems: Array<{ value: string; label: string }> = [
     </div>
   </div>
 
-  <div class="explore-order">
+  <div class="explore-order" data-explore-endpoint={exploreEndpoint}>
     <span class="explore-order-label">{c.orderBy}</span>
     <div class="explore-order-pills" role="radiogroup" aria-label={c.orderBy}>
       {RANKING_FILTERS.map((f) => (
@@ -262,11 +295,22 @@ const scopeItems: Array<{ value: string; label: string }> = [
   <p class="explore-order-status" id="explore-order-status" role="status"></p>
   <script type="application/json" id="explore-order-notes" set:html={notesJson} />
 
+  <div class="explore-federated-bar" data-federated-toggle-wrap hidden>
+    <label class="explore-order-pill">
+      <input type="checkbox" data-federated-toggle />
+      <span>{locale === "es" ? "Mostrar Red federada (did:apw)" : "Show Federated Network (did:apw)"}</span>
+    </label>
+  </div>
+  <section id="federated-network" class="explore-federated-section" data-federated-section hidden>
+    <h2>{locale === "es" ? "Red federada (did:apw)" : "Federated Network (did:apw)"}</h2>
+    <div class="explore-grid" data-federated-grid></div>
+  </section>
+
   {!profile.isDemo && (
     <section id="site-home" data-explore-section="home">
       <h2>Home</h2>
       <div class="explore-grid">
-        <a class="explore-card" href={base} data-order={buildAsOf} data-flairs={homeFlairs.map((f) => f.slug).join(",")}>
+        <a class="explore-card" href={base} data-explore-key="/" data-order={buildAsOf} data-flairs={homeFlairs.map((f) => f.slug).join(",")}>
           <h3>{homeLayout.title || "Home"}</h3>
           {homeLayout.description && <p>{homeLayout.description}</p>}
           {homeFlairs.length > 0 && (
@@ -284,7 +328,7 @@ const scopeItems: Array<{ value: string; label: string }> = [
       <h2>{c.docsHeading}</h2>
       <div class="explore-grid">
         {c.docs.map((doc, idx) => (
-          <a class="explore-card" href={DOC_HREF[doc.title]} data-order={`doc-${String(idx).padStart(4, "0")}`} data-flairs="">
+          <a class="explore-card" href={DOC_HREF[doc.title]} data-explore-key={DOC_KEY[doc.title]} data-order={`doc-${String(idx).padStart(4, "0")}`} data-flairs="">
             <h3>{doc.title}</h3>
             <p>{doc.note}</p>
           </a>
@@ -300,7 +344,7 @@ const scopeItems: Array<{ value: string; label: string }> = [
         {demoPages.map((page, idx) => {
           const cardFlairs = pageFlairsMap.get(page.slug) ?? [];
           return (
-            <a class="explore-card" href={contentPageHref(page.slug, undefined, base)} data-order={`page-${String(idx).padStart(4, "0")}-${page.slug}`} data-flairs={cardFlairs.map((f) => f.slug).join(",")}>
+            <a class="explore-card" href={contentPageHref(page.slug, undefined, base)} data-explore-key={contentPageHref(page.slug, undefined, "/")} data-order={`page-${String(idx).padStart(4, "0")}-${page.slug}`} data-flairs={cardFlairs.map((f) => f.slug).join(",")}>
               <h3>{page.title || page.slug}</h3>
               {page.description && <p>{page.description}</p>}
               {cardFlairs.length > 0 && (
@@ -320,7 +364,7 @@ const scopeItems: Array<{ value: string; label: string }> = [
       <h2>{shopsLabel}</h2>
       <div class="explore-grid">
         {demoShops.map((page, idx) => (
-          <a class="explore-card" href={contentPageHref(page.slug, undefined, base)} data-order={`shop-${String(idx).padStart(4, "0")}`} data-flairs="">
+          <a class="explore-card" href={contentPageHref(page.slug, undefined, base)} data-explore-key={contentPageHref(page.slug, undefined, "/")} data-order={`shop-${String(idx).padStart(4, "0")}`} data-flairs="">
             <h3>{page.title || page.slug}</h3>
             {page.description && <p>{page.description}</p>}
           </a>
@@ -334,7 +378,7 @@ const scopeItems: Array<{ value: string; label: string }> = [
       <h2>{profilesLabel}</h2>
       <div class="explore-grid">
         {demoProfiles.map((page, idx) => (
-          <a class="explore-card" href={contentPageHref(page.slug, undefined, base)} data-order={`profile-${String(idx).padStart(4, "0")}`} data-flairs="">
+          <a class="explore-card" href={contentPageHref(page.slug, undefined, base)} data-explore-key={contentPageHref(page.slug, undefined, "/")} data-order={`profile-${String(idx).padStart(4, "0")}`} data-flairs="">
             <h3>{page.title || page.slug}</h3>
             {page.description && <p>{page.description}</p>}
           </a>
@@ -349,8 +393,21 @@ const scopeItems: Array<{ value: string; label: string }> = [
       <div class="explore-grid">
         {posts.map((post) => {
           const cardFlairs = postFlairsMap.get(post.id) ?? [];
+          const repost = post.data.repostOf;
+          const repostOrigin = repost?.origin || (() => {
+            try {
+              return repost?.url ? new URL(repost.url).hostname : "";
+            } catch {
+              return "";
+            }
+          })();
           return (
-            <a class="explore-card" href={`${base}blog/${post.id}/`} data-order={post.data.pubDate.toISOString()} data-flairs={cardFlairs.map((f) => f.slug).join(",")}>
+            <a class="explore-card" href={`${base}blog/${post.id}/`} data-explore-key={`/blog/${post.id}/`} data-order={post.data.pubDate.toISOString()} data-flairs={cardFlairs.map((f) => f.slug).join(",")}>
+              {repost && (
+                <div class="explore-card-flairs">
+                  <span class="explore-flair-badge">{`${getRepostLabel(repost.kind)}${repostOrigin ? ` · ${repostOrigin}` : ""}`}</span>
+                </div>
+              )}
               <h3>{post.data.title}</h3>
               <p class="explore-card-meta">{post.data.pubDate.toLocaleDateString(c.dateLocale)}</p>
               {post.data.description && <p>{post.data.description}</p>}
@@ -370,7 +427,7 @@ const scopeItems: Array<{ value: string; label: string }> = [
     <section id="how">
       <h2>{c.howHeading}</h2>
       <div class="explore-grid">
-        <a class="explore-card" href={`${base}projections/`}>
+        <a class="explore-card" href={`${base}projections/`} data-explore-key="/projections/">
           <h3>{c.howTitle}</h3>
           <p>{c.howNote}</p>
         </a>
@@ -381,7 +438,7 @@ const scopeItems: Array<{ value: string; label: string }> = [
   <section id="network">
     <h2>{c.networkHeading}</h2>
     <div class="explore-grid">
-      <a class="explore-card" href={trustHref}>
+      <a class="explore-card" href={trustHref} data-explore-key="/trust/">
         <h3>{c.trustTitle}</h3>
         <p>{c.trustNote}</p>
       </a>
@@ -405,13 +462,68 @@ const scopeItems: Array<{ value: string; label: string }> = [
 </BaseLayout>
 
 <script>
+  import {
+    generateNonExtractableVoterKeyPair,
+    signContentVote,
+    type NonExtractableVoterIdentity,
+  } from "../lib/did-vote";
+  import {
+    normalizeSearchText,
+    searchIndex,
+    tokenizeSearchQuery,
+    type SearchEntry,
+  } from "../lib/static-search";
+
+  interface NodeScoreEntry {
+    top: number;
+    confidence: number;
+    history: number;
+    signals: number;
+    upvotes?: number;
+    downvotes?: number;
+  }
+
+  interface ExploreNotesPayload {
+    local?: Record<string, string>;
+    node?: Record<string, string>;
+  }
+
   const notesEl = document.getElementById("explore-order-notes");
-  const NOTES: Record<string, string> = notesEl ? JSON.parse(notesEl.textContent || "{}") : {};
+  const parsedNotes: ExploreNotesPayload = notesEl ? JSON.parse(notesEl.textContent || "{}") : {};
+  const LOCAL_NOTES: Record<string, string> = parsedNotes.local ?? {};
+  const NODE_NOTES: Record<string, string> = parsedNotes.node ?? {};
   const status = document.getElementById("explore-order-status");
+  const aboutEl = document.querySelector<HTMLElement>(".explore-about");
+  const searchForm = document.getElementById("explore-search-form") as HTMLFormElement | null;
+  const searchInput = document.getElementById("explore-search-input") as HTMLInputElement | null;
 
   let activeScope = "all";
   let activeScopeLabel = "";
   let activeCriterion = "new";
+  let activeQuery = "";
+  let hasNodeSignals = false;
+  let searchIndexEntries: SearchEntry[] | null = null;
+  let searchIndexRequested = false;
+
+  function normalizeExploreKey(raw: string | null): string | null {
+    if (!raw) return null;
+    let value = raw.trim();
+    if (!value) return null;
+    if (/^https?:\/\//i.test(value)) {
+      try {
+        value = new URL(value).pathname;
+      } catch {
+        return null;
+      }
+    }
+    if (value.startsWith("/") || value.includes("/")) {
+      const withLeading = value.startsWith("/") ? value : `/${value}`;
+      const collapsed = withLeading.replace(/\/{2,}/g, "/");
+      if (collapsed === "/") return "/";
+      return collapsed.endsWith("/") ? collapsed : `${collapsed}/`;
+    }
+    return value.toLowerCase();
+  }
 
   function syncUrl(pushHistory: boolean): void {
     if (!pushHistory || typeof window.history?.replaceState !== "function") return;
@@ -419,6 +531,7 @@ const scopeItems: Array<{ value: string; label: string }> = [
     params.delete("flair");
     params.delete("scope");
     params.delete("order");
+    params.delete("q");
     if (activeScope.startsWith("flair:")) {
       params.set("flair", activeScope.slice("flair:".length));
     } else if (activeScope !== "all") {
@@ -427,9 +540,31 @@ const scopeItems: Array<{ value: string; label: string }> = [
     if (activeCriterion !== "new") {
       params.set("order", activeCriterion);
     }
+    if (activeQuery.trim()) {
+      params.set("q", activeQuery.trim());
+    }
     const qs = params.toString();
     const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
     window.history.replaceState(null, "", nextUrl);
+  }
+
+  function buildMatchedUrlKeys(query: string): Set<string> | null {
+    if (!searchIndexEntries || !query.trim()) return null;
+    const results = searchIndex(searchIndexEntries, query, { limit: 200 });
+    const keys = new Set<string>();
+    for (const result of results) {
+      const key = normalizeExploreKey(result.entry.url);
+      if (key) keys.add(key);
+    }
+    return keys;
+  }
+
+  function cardMatchesLocalTokens(card: HTMLElement, tokens: string[]): boolean {
+    if (tokens.length === 0) return true;
+    const haystack = normalizeSearchText(
+      `${card.textContent || ""} ${card.getAttribute("data-flairs") || ""}`,
+    );
+    return tokens.every((token) => haystack.includes(token));
   }
 
   function applyScope(scope: string, label: string, pushHistory = true): void {
@@ -437,69 +572,458 @@ const scopeItems: Array<{ value: string; label: string }> = [
     activeScopeLabel = label;
     const isFlair = scope.startsWith("flair:");
     const targetFlair = isFlair ? scope.slice("flair:".length) : "";
+    const trimmedQuery = activeQuery.trim();
+    const queryTokens = tokenizeSearchQuery(trimmedQuery);
+    const indexedMatches = trimmedQuery ? buildMatchedUrlKeys(trimmedQuery) : null;
 
     document.querySelectorAll<HTMLElement>("section[data-explore-section]").forEach((sec) => {
       const secName = sec.getAttribute("data-explore-section") || "";
       const cards = Array.from(sec.querySelectorAll<HTMLElement>(".explore-card"));
+      const matchesPages = scope === "pages" && (secName === "pages" || secName === "home");
+      const sectionMatchesScope =
+        isFlair || scope === "all" || secName === scope || matchesPages;
 
-      if (isFlair) {
-        let visibleCount = 0;
-        cards.forEach((card) => {
-          const flairs = (card.getAttribute("data-flairs") || "").split(",").filter(Boolean);
-          const match = flairs.includes(targetFlair);
-          card.hidden = !match;
-          if (match) visibleCount += 1;
-        });
-        sec.hidden = visibleCount === 0;
-      } else {
-        cards.forEach((card) => {
-          card.hidden = false;
-        });
-        const matchesPages = scope === "pages" && (secName === "pages" || secName === "home");
-        sec.hidden = scope !== "all" && secName !== scope && !matchesPages;
-      }
+      let visibleCount = 0;
+      cards.forEach((card) => {
+        const flairs = (card.getAttribute("data-flairs") || "").split(",").filter(Boolean);
+        const scopeMatch = isFlair ? flairs.includes(targetFlair) : sectionMatchesScope;
+        let queryMatch = true;
+        if (queryTokens.length > 0) {
+          const cardKey = normalizeExploreKey(
+            card.getAttribute("data-explore-key") || card.getAttribute("href"),
+          );
+          if (indexedMatches && cardKey && indexedMatches.has(cardKey)) {
+            queryMatch = true;
+          } else {
+            queryMatch = cardMatchesLocalTokens(card, queryTokens);
+          }
+        }
+        const match = scopeMatch && queryMatch;
+        const shell = card.closest<HTMLElement>(".explore-card-shell") ?? card;
+        shell.hidden = !match;
+        if (match) visibleCount += 1;
+      });
+      sec.hidden = !sectionMatchesScope || visibleCount === 0;
     });
 
     reorder(activeCriterion, pushHistory);
+  }
+
+  function getCardEl(el: HTMLElement): HTMLElement {
+    return el.classList.contains("explore-card")
+      ? el
+      : (el.querySelector<HTMLElement>(".explore-card") ?? el);
   }
 
   function reorder(criterion: string, pushHistory = true): void {
     activeCriterion = criterion;
     const desc = criterion === "new" || criterion === "recents";
     const asc = criterion === "old";
-    const apply = desc || asc;
+    const applyDate = desc || asc;
+    const isNodeMetric = criterion === "top" || criterion === "confidence" || criterion === "history";
+    const applyNode = hasNodeSignals && isNodeMetric;
 
     document.querySelectorAll(".explore-grid").forEach((grid) => {
       const parentSection = grid.closest("section");
       if (parentSection && parentSection.hidden) return;
-      const cards = Array.from(grid.children) as HTMLElement[];
-      cards.forEach((card, i) => {
+      const children = Array.from(grid.children) as HTMLElement[];
+      children.forEach((child, i) => {
+        const card = getCardEl(child);
         if (!card.hasAttribute("data-idx")) card.setAttribute("data-idx", String(i));
       });
-      cards.sort((a, b) => {
-        const da = a.getAttribute("data-order");
-        const db = b.getAttribute("data-order");
-        if (apply && da && db) return desc ? db.localeCompare(da) : da.localeCompare(db);
-        return Number(a.getAttribute("data-idx")) - Number(b.getAttribute("data-idx"));
+      children.sort((a, b) => {
+        const ca = getCardEl(a);
+        const cb = getCardEl(b);
+        if (applyNode) {
+          const sa = Number(ca.getAttribute(`data-score-${criterion}`) || 0);
+          const sb = Number(cb.getAttribute(`data-score-${criterion}`) || 0);
+          if (sb !== sa) return sb - sa;
+          const sigA = Number(ca.getAttribute("data-score-signals") || 0);
+          const sigB = Number(cb.getAttribute("data-score-signals") || 0);
+          if (sigB !== sigA) return sigB - sigA;
+          const da = ca.getAttribute("data-order");
+          const db = cb.getAttribute("data-order");
+          if (da && db && db !== da) return db.localeCompare(da);
+          return Number(ca.getAttribute("data-idx")) - Number(cb.getAttribute("data-idx"));
+        }
+        const da = ca.getAttribute("data-order");
+        const db = cb.getAttribute("data-order");
+        if (applyDate && da && db) return desc ? db.localeCompare(da) : da.localeCompare(db);
+        return Number(ca.getAttribute("data-idx")) - Number(cb.getAttribute("data-idx"));
       });
-      cards.forEach((card) => grid.appendChild(card));
+      children.forEach((child) => grid.appendChild(child));
     });
 
     if (status) {
-      const note = NOTES[criterion] ?? "";
+      const note = (hasNodeSignals && NODE_NOTES[criterion]) || LOCAL_NOTES[criterion] || "";
       status.textContent = activeScopeLabel && note ? `${activeScopeLabel} — ${note}` : note;
     }
 
     syncUrl(pushHistory);
   }
 
+  const LEGACY_VOTER_STORAGE_KEY = "portaless.did_voter_v1";
+  const VOTER_IDB_NAME = "portaless-voter-id";
+  const VOTER_IDB_STORE = "keys";
+  const VOTER_IDB_KEY = "default";
+  const VOTED_TARGETS_KEY = "portaless.did_votes_v1";
+  let sessionVoterIdentity: NonExtractableVoterIdentity | null = null;
+
+  function clearLegacyLocalStorageVoter(): void {
+    try {
+      localStorage.removeItem(LEGACY_VOTER_STORAGE_KEY);
+    } catch {
+      // ignore storage access errors
+    }
+  }
+
+  function openVoterKeyDb(): Promise<IDBDatabase> {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === "undefined") {
+        reject(new Error("IndexedDB unavailable"));
+        return;
+      }
+      const req = indexedDB.open(VOTER_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(VOTER_IDB_STORE)) {
+          db.createObjectStore(VOTER_IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error("IndexedDB open failed"));
+    });
+  }
+
+  function idbReadVoterIdentity(db: IDBDatabase): Promise<NonExtractableVoterIdentity | null> {
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(VOTER_IDB_STORE, "readonly");
+        const req = tx.objectStore(VOTER_IDB_STORE).get(VOTER_IDB_KEY);
+        req.onsuccess = () => {
+          const val = req.result as NonExtractableVoterIdentity | undefined;
+          if (val?.did?.startsWith("did:key:z") && val?.privateKey) {
+            resolve(val);
+          } else {
+            resolve(null);
+          }
+        };
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  function idbWriteVoterIdentity(db: IDBDatabase, identity: NonExtractableVoterIdentity): Promise<void> {
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(VOTER_IDB_STORE, "readwrite");
+        tx.objectStore(VOTER_IDB_STORE).put(identity, VOTER_IDB_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  function readVotedMap(): Record<string, number> {
+    try {
+      const raw = localStorage.getItem(VOTED_TARGETS_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writeVotedMap(map: Record<string, number>): void {
+    try {
+      localStorage.setItem(VOTED_TARGETS_KEY, JSON.stringify(map));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  async function getOrCreateVoterIdentity(): Promise<NonExtractableVoterIdentity | null> {
+    clearLegacyLocalStorageVoter();
+    if (sessionVoterIdentity) return sessionVoterIdentity;
+    try {
+      const db = await openVoterKeyDb();
+      try {
+        const existing = await idbReadVoterIdentity(db);
+        if (existing) {
+          sessionVoterIdentity = existing;
+          return existing;
+        }
+        const fresh = await generateNonExtractableVoterKeyPair();
+        await idbWriteVoterIdentity(db, fresh);
+        sessionVoterIdentity = fresh;
+        return fresh;
+      } finally {
+        db.close();
+      }
+    } catch {
+      // Fallback: ephemeral in-memory non-extractable CryptoKeyPair (never persisted in localStorage)
+      try {
+        sessionVoterIdentity = await generateNonExtractableVoterKeyPair();
+        return sessionVoterIdentity;
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  function hideAllVoteControls(): void {
+    document.querySelectorAll<HTMLElement>("[data-vote-controls]").forEach((el) => {
+      el.hidden = true;
+    });
+  }
+
+  function enableVoteControls(scoreMap: Map<string, NodeScoreEntry>, votesEndpoint: string): void {
+    if (!globalThis.crypto?.subtle) return;
+    const votedMap = readVotedMap();
+
+    document.querySelectorAll<HTMLElement>(".explore-card").forEach((card) => {
+      if (card.closest(".explore-card-shell")) return;
+      const key = normalizeExploreKey(card.getAttribute("data-explore-key") || card.getAttribute("href"));
+      if (!key) return;
+
+      const shell = document.createElement("div");
+      shell.className = "explore-card-shell";
+      shell.hidden = card.hidden;
+      card.hidden = false;
+      card.parentNode?.insertBefore(shell, card);
+      shell.appendChild(card);
+
+      const bar = document.createElement("div");
+      bar.className = "explore-vote-controls";
+      bar.setAttribute("data-vote-controls", "");
+      bar.setAttribute("data-vote-target", key);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "explore-vote-btn";
+      const isPressed = votedMap[key] === 1;
+      btn.setAttribute("aria-pressed", String(isPressed));
+      btn.setAttribute("aria-label", `Votar ${card.querySelector("h3")?.textContent || key}`);
+
+      const arrow = document.createElement("span");
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "▲ ";
+      const countSpan = document.createElement("span");
+      countSpan.className = "explore-vote-count";
+      const entry = scoreMap.get(key);
+      countSpan.textContent = String(entry?.upvotes ?? 0);
+
+      btn.appendChild(arrow);
+      btn.appendChild(countSpan);
+      bar.appendChild(btn);
+      shell.appendChild(bar);
+
+      btn.addEventListener("click", async () => {
+        const identity = await getOrCreateVoterIdentity();
+        if (!identity) {
+          hideAllVoteControls();
+          return;
+        }
+        const currentPressed = btn.getAttribute("aria-pressed") === "true";
+        const nextVote: 1 | 0 = currentPressed ? 0 : 1;
+        btn.disabled = true;
+        try {
+          const signed = await signContentVote({
+            targetKey: key,
+            vote: nextVote,
+            voterDid: identity.did,
+            privateKey: identity.privateKey,
+          });
+          const res = await fetch(votesEndpoint, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(signed),
+          });
+          if (res.status === 404 || res.status === 501 || res.status === 503) {
+            hideAllVoteControls();
+            return;
+          }
+          if (!res.ok) return;
+          const summary = (await res.json()) as { upvotes?: number; downvotes?: number; score?: number };
+          countSpan.textContent = String(summary.upvotes ?? 0);
+          btn.setAttribute("aria-pressed", String(nextVote === 1));
+          const map = readVotedMap();
+          if (nextVote === 1) map[key] = 1;
+          else delete map[key];
+          writeVotedMap(map);
+
+          const prevSignals = Number(card.getAttribute("data-score-signals") || 0);
+          card.setAttribute("data-score-top", String(summary.score ?? 0));
+          card.setAttribute("data-score-signals", String(Math.max(0, prevSignals + (nextVote === 1 ? 1 : -1))));
+          hasNodeSignals = true;
+          if (activeCriterion === "top" || activeCriterion === "confidence") {
+            reorder(activeCriterion, false);
+          }
+        } catch {
+          // Silent progressive fallback
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  function renderFederatedItems(items: any[]): void {
+    const toggleWrap = document.querySelector<HTMLElement>("[data-federated-toggle-wrap]");
+    const toggle = document.querySelector<HTMLInputElement>("[data-federated-toggle]");
+    const section = document.querySelector<HTMLElement>("[data-federated-section]");
+    const grid = document.querySelector<HTMLElement>("[data-federated-grid]");
+    if (!toggleWrap || !toggle || !section || !grid) return;
+    if (!Array.isArray(items) || items.length === 0) {
+      toggleWrap.hidden = true;
+      section.hidden = true;
+      return;
+    }
+
+    while (grid.firstChild) grid.removeChild(grid.firstChild);
+    for (const item of items) {
+      if (!item || typeof item.url !== "string") continue;
+      const card = document.createElement("a");
+      card.className = "explore-card explore-federated-card";
+      card.href = item.url;
+      card.target = "_blank";
+      card.rel = "noopener noreferrer";
+
+      const originBadge = document.createElement("span");
+      originBadge.className = "explore-flair-badge";
+      let hostLabel = item.peerName || item.peerOrigin || "";
+      try {
+        hostLabel = item.peerName || new URL(item.peerOrigin).hostname;
+      } catch {
+        // fallback to peerOrigin string
+      }
+      originBadge.textContent = `De: ${hostLabel} · DID verificado`;
+      card.appendChild(originBadge);
+
+      const h3 = document.createElement("h3");
+      h3.textContent = item.title || item.slug || item.url;
+      card.appendChild(h3);
+
+      if (item.description) {
+        const p = document.createElement("p");
+        p.textContent = item.description;
+        card.appendChild(p);
+      }
+
+      if (Array.isArray(item.flairs) && item.flairs.length > 0) {
+        const flairsWrap = document.createElement("div");
+        flairsWrap.className = "explore-card-flairs";
+        for (const f of item.flairs) {
+          const span = document.createElement("span");
+          span.className = "explore-flair-badge";
+          span.textContent = String(f);
+          flairsWrap.appendChild(span);
+        }
+        card.appendChild(flairsWrap);
+      }
+
+      grid.appendChild(card);
+    }
+
+    toggleWrap.hidden = false;
+    toggle.checked = true;
+    section.hidden = false;
+    toggle.addEventListener("change", () => {
+      section.hidden = !toggle.checked;
+    });
+  }
+
+  function hydrateNodeScores(payload: unknown): void {
+    if (!payload || typeof payload !== "object") return;
+    const data = payload as {
+      source?: string;
+      hasSignals?: boolean;
+      items?: Record<string, NodeScoreEntry>;
+      federatedItems?: any[];
+    };
+    if (Array.isArray(data.federatedItems)) {
+      renderFederatedItems(data.federatedItems);
+    }
+    if (data.source !== "node" || !data.items || typeof data.items !== "object") {
+      return;
+    }
+
+    const scoreMap = new Map<string, NodeScoreEntry>();
+    for (const [rawKey, entry] of Object.entries(data.items)) {
+      const key = normalizeExploreKey(rawKey);
+      if (key && entry && typeof entry === "object") {
+        scoreMap.set(key, entry);
+      }
+    }
+
+    const ep = document.querySelector<HTMLElement>("[data-explore-endpoint]")?.getAttribute("data-explore-endpoint") || "/explore.json";
+    const votesEndpoint = ep.replace(/explore\.json$/, "api/votes");
+    enableVoteControls(scoreMap, votesEndpoint);
+
+    if (data.hasSignals !== true || scoreMap.size === 0) return;
+
+    hasNodeSignals = true;
+    document.querySelectorAll<HTMLElement>(".explore-card").forEach((card) => {
+      const key = normalizeExploreKey(card.getAttribute("data-explore-key") || card.getAttribute("href"));
+      if (!key) return;
+      const scores = scoreMap.get(key);
+      if (!scores) return;
+      card.setAttribute("data-score-top", String(scores.top ?? 0));
+      card.setAttribute("data-score-confidence", String(scores.confidence ?? 0));
+      card.setAttribute("data-score-history", String(scores.history ?? 0));
+      card.setAttribute("data-score-signals", String(scores.signals ?? 0));
+    });
+
+    if (aboutEl) {
+      aboutEl.setAttribute("data-explore-source", "node");
+    }
+
+    reorder(activeCriterion, false);
+  }
+
   const scopeInputs = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="explore-scope"]'));
   const orderInputs = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="explore-order"]'));
+
+  function ensureSearchIndexLoaded(): void {
+    if (searchIndexRequested || typeof fetch !== "function") return;
+    const indexUrl = searchForm?.getAttribute("data-search-index");
+    if (!indexUrl) return;
+    searchIndexRequested = true;
+    fetch(indexUrl, { headers: { Accept: "application/json" } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        const list = Array.isArray(payload)
+          ? payload
+          : Array.isArray(payload?.entries)
+            ? payload.entries
+            : null;
+        if (list) {
+          searchIndexEntries = list as SearchEntry[];
+          if (activeQuery.trim()) {
+            applyScope(activeScope, activeScopeLabel, false);
+          }
+        }
+      })
+      .catch(() => {
+        // Silent fallback to local card text filtering.
+      });
+  }
 
   const urlParams = new URLSearchParams(window.location.search);
   const flairParam = urlParams.get("flair");
   const scopeParam = urlParams.get("scope");
   const orderParam = urlParams.get("order");
+  const queryParam = urlParams.get("q");
+
+  if (queryParam) {
+    activeQuery = queryParam.slice(0, 120);
+    if (searchInput) searchInput.value = activeQuery;
+    ensureSearchIndexLoaded();
+  }
 
   const desiredScopeValue = flairParam ? `flair:${flairParam}` : (scopeParam || "all");
   const matchedScope = scopeInputs.find((el) => el.value === desiredScopeValue);
@@ -518,6 +1042,23 @@ const scopeItems: Array<{ value: string; label: string }> = [
     el.addEventListener("change", () => reorder(el.value, true));
   });
 
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      activeQuery = searchInput.value;
+      ensureSearchIndexLoaded();
+      applyScope(activeScope, activeScopeLabel, true);
+    });
+  }
+
+  if (searchForm) {
+    searchForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (searchInput) activeQuery = searchInput.value;
+      ensureSearchIndexLoaded();
+      applyScope(activeScope, activeScopeLabel, true);
+    });
+  }
+
   const initialScope = scopeInputs.find((el) => el.checked) ?? scopeInputs[0];
   const initialOrder = orderInputs.find((el) => el.checked) ?? orderInputs[0];
   if (initialOrder) activeCriterion = initialOrder.value;
@@ -525,6 +1066,18 @@ const scopeItems: Array<{ value: string; label: string }> = [
     applyScope(initialScope.value, initialScope.getAttribute("data-scope-label") || initialScope.value, false);
   } else {
     reorder(activeCriterion, false);
+  }
+
+  const endpoint = document.querySelector<HTMLElement>("[data-explore-endpoint]")?.getAttribute("data-explore-endpoint");
+  if (endpoint && typeof fetch === "function") {
+    fetch(endpoint, { headers: { Accept: "application/json" } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) hydrateNodeScores(data);
+      })
+      .catch(() => {
+        // Silent progressive fallback to local ordering on static hosts or offline.
+      });
   }
 </script>
 
@@ -545,8 +1098,11 @@ const scopeItems: Array<{ value: string; label: string }> = [
   .explore-about summary { cursor: pointer; font-weight: 600; }
   .explore-about p { max-width: 80ch; line-height: 1.6; }
 
+  .explore-search,
   .explore-scope,
   .explore-order { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 14px 0 4px; }
+  .explore-search-input { flex: 1 1 220px; max-width: 380px; min-height: 38px; padding: 6px 14px; border: 1px solid var(--panel-border, #e4e6c3); border-radius: 999px; background: var(--panel-bg, #fff); color: var(--text, #261c15); font-size: 0.9rem; }
+  .explore-search-link { font-size: 0.84rem; font-weight: 600; color: var(--accent-text, #5a6b24); text-decoration: underline; text-underline-offset: 2px; }
   .explore-order-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted, #6e6653); font-weight: 700; min-width: 64px; }
   .explore-order-pills { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px; border: 1px solid var(--panel-border, #e4e6c3); border-radius: 999px; background: var(--panel-bg, #fff); }
   .explore-scope-divider { display: inline-block; width: 1px; height: 18px; background: var(--panel-border, #e4e6c3); margin: 0 4px; }
@@ -557,4 +1113,11 @@ const scopeItems: Array<{ value: string; label: string }> = [
   .explore-order-pill input:checked + span { background: var(--accent, #c5d86d); color: var(--ve-btn-fg, #261c15); }
   .explore-order-pill input:focus-visible + span { outline: 2px solid var(--accent-text, #5a6b24); outline-offset: 2px; }
   .explore-order-status { font-size: 0.82rem; color: var(--muted, #6e6653); margin: 6px 0 0; max-width: 80ch; }
+  .explore-card-shell { display: flex; flex-direction: column; gap: 6px; }
+  .explore-card-shell[hidden] { display: none; }
+  .explore-card-shell > .explore-card { flex: 1 1 auto; }
+  .explore-vote-controls { display: flex; justify-content: flex-end; }
+  .explore-vote-controls[hidden] { display: none; }
+  .explore-vote-btn { min-width: 44px; min-height: 44px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--panel-border, #e4e6c3); background: var(--panel-bg, #fff); color: var(--text, #261c15); font-size: 0.84rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+  .explore-vote-btn[aria-pressed="true"] { background: var(--accent, #c5d86d); color: var(--ve-btn-fg, #261c15); border-color: var(--accent-text, #5a6b24); }
 </style>
