@@ -11,19 +11,18 @@ import { getCollection, render } from "astro:content";
 import { ecosystemPageTheme, ecosystemPageThemeModes } from "../../lib/ecosystem-theme";
 import { isPubliclyPublishable } from "@portaless/deploy-engine/draft-filter";
 
+import { getSiteProfileConfig } from "../../lib/site-profile.mjs";
+import { publishedPosts } from "../../lib/llms-txt";
+import { getRepostLabel, getRepostMicroformatClass } from "../../lib/publications";
+import WebmentionsList from "../../components/WebmentionsList.astro";
+
 export async function getStaticPaths() {
-  const posts = await getCollection("posts", ({ id, data }) => isPubliclyPublishable({
-    slug: id,
-    draft: data.draft,
-    visibility: data.private ? "private" : "public",
-  }));
+  const posts = publishedPosts(await getCollection("posts"));
   return posts.map((post) => ({
     params: { slug: post.id },
     props: { post },
   }));
 }
-
-import { getSiteProfileConfig } from "../../lib/site-profile.mjs";
 
 const { post } = Astro.props;
 const { Content } = await render(post);
@@ -31,16 +30,43 @@ const profile = getSiteProfileConfig(process.env);
 const markdownUrl = `${import.meta.env.BASE_URL.replace(/\/$/, "")}/blog/${post.id}.md`;
 const pageTheme = ecosystemPageTheme();
 const pageThemeModes = ecosystemPageThemeModes();
+const repostOf = post.data.repostOf;
+const repostOrigin = repostOf?.origin || (() => {
+  try {
+    return repostOf?.url ? new URL(repostOf.url).hostname : "";
+  } catch {
+    return "";
+  }
+})();
 ---
 <BaseLayout title={`${post.data.title} — Geroi Loyola`} description={post.data.description} markdownUrl={markdownUrl} pageTheme={pageTheme} pageThemeModes={pageThemeModes}>
   <nav class="pub-breadcrumb" aria-label="Breadcrumb">
     <a href={`${import.meta.env.BASE_URL}publications/`}>← Publications</a>
   </nav>
-  <article>
-    <h1>{post.data.title}</h1>
+  <article class="h-entry">
+    <h1 class="p-name">{post.data.title}</h1>
     <p class="badge">{post.data.pubDate.toLocaleDateString(profile.isDemo ? "es-CL" : "en-US")}</p>
-    <Content />
+    {repostOf && (
+      <aside class="pub-repost-card" aria-label={getRepostLabel(repostOf.kind)}>
+        <p class="pub-repost-meta">
+          <span class="badge">{getRepostLabel(repostOf.kind)}</span>
+          {repostOrigin && <span class="badge">{repostOrigin}</span>}
+          {repostOf.did && <span class="badge" title={repostOf.did}>DID</span>}
+          {repostOf.author && <span> · {repostOf.author}</span>}
+        </p>
+        <p class="pub-repost-link">
+          <a class={getRepostMicroformatClass(repostOf.kind)} rel="noopener noreferrer" target="_blank" href={repostOf.url}>
+            {repostOf.title || repostOf.url}
+          </a>
+        </p>
+        {repostOf.excerpt && <blockquote class="pub-repost-excerpt">{repostOf.excerpt}</blockquote>}
+      </aside>
+    )}
+    <div class="e-content">
+      <Content />
+    </div>
   </article>
+  <WebmentionsList target={`/blog/${post.id}/`} />
   {profile.features.projections && (
     <aside class="projections-link">
       <p>

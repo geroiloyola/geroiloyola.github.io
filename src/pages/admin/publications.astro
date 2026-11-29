@@ -1,0 +1,1283 @@
+---
+// Editor de Publications en /admin/publications.
+// Permite redactar en Markdown, guardar borradores, asignar flairs,
+// insertar imágenes firmadas vía /admin/api/cloud-images, previsualizar
+// con sanitización anti-XSS y publicar al instante en el nodo (D1 / SQLite).
+import BaseLayout from "../../layouts/BaseLayout.astro";
+const base = import.meta.env.BASE_URL;
+---
+<BaseLayout title="Publications — Portaless Admin">
+  <div class="pub-admin-header" data-base-path={base}>
+    <div>
+      <p class="pub-breadcrumb"><a href="/admin">← Panel</a> · <a href="/admin/pages">Páginas</a> · <a href="/admin/editor">Editor Visual</a></p>
+      <h1 class="pub-admin-title">Publications</h1>
+      <p class="pub-admin-subtitle">
+        Redacta artículos en Markdown, gestiona borradores y publica directo en este nodo sin tocar Git.
+      </p>
+    </div>
+    <button type="button" id="pub-new-btn" class="pub-btn pub-btn-primary">+ Nueva publicación</button>
+  </div>
+
+  <div id="pub-node-banner" class="pub-banner pub-banner-error" role="alert" hidden></div>
+  <div id="pub-role-notice" class="pub-banner" role="status" hidden></div>
+
+  <details id="gh-direct-details" class="gh-direct-panel">
+    <summary>Modo GitHub Directo (sin servidor)</summary>
+    <p class="gh-direct-note">
+      Para sitios 100 % estáticos en GitHub Pages. Usa un <strong>Fine-Grained PAT</strong> limitado
+      únicamente a este repositorio con permiso <code>Contents: Read and write</code>. El token vive
+      solo en <code>sessionStorage</code> de esta pestaña.
+    </p>
+    <div class="gh-direct-grid">
+      <label class="pub-field">
+        <span>Repositorio (owner/repo)</span>
+        <input type="text" id="gh-repo" value="geroiloyola/geroiloyola.github.io" placeholder="geroiloyola/geroiloyola.github.io" autocomplete="off" />
+      </label>
+      <label class="pub-field">
+        <span>Rama</span>
+        <input type="text" id="gh-branch" value="main" autocomplete="off" />
+      </label>
+      <label class="pub-field">
+        <span>Perfil</span>
+        <input type="text" id="gh-profile" value="starter" autocomplete="off" />
+      </label>
+      <label class="pub-field">
+        <span>Fine-Grained PAT</span>
+        <input type="password" id="gh-token" placeholder="github_pat_..." autocomplete="off" />
+      </label>
+    </div>
+    <div class="gh-direct-actions">
+      <button type="button" id="gh-connect-btn" class="pub-btn pub-btn-primary">Conectar</button>
+      <button type="button" id="gh-disconnect-btn" class="pub-btn" hidden>Desconectar / Borrar token</button>
+    </div>
+    <p id="gh-direct-status" class="pub-muted" role="status" aria-live="polite"></p>
+  </details>
+
+  <details id="posse-config-details" class="gh-direct-panel">
+    <summary>Sindicación POSSE (Bluesky / Mastodon)</summary>
+    <p class="gh-direct-note">
+      Configura tus credenciales de AT Protocol (Bluesky) o Mastodon en este nodo para sindicar
+      artículos publicados con enlaces espejo <code>rel="syndication"</code>. Los secretos se cifran
+      en el servidor y nunca se reimprimen.
+    </p>
+    <div id="posse-static-notice" class="pub-muted" hidden>
+      La sindicación automática POSSE requiere un nodo activo (Cloudflare D1 o Node/Docker). En modo
+      GitHub Directo / estático no está disponible.
+    </div>
+    <div id="posse-config-fields">
+      <div class="gh-direct-grid">
+        <label class="pub-field">
+          <span>Bluesky PDS URL <span id="posse-bsky-badge" class="pub-badge" hidden>Configurado</span></span>
+          <input type="url" id="posse-bsky-pds" value="https://bsky.social" placeholder="https://bsky.social" autocomplete="off" />
+        </label>
+        <label class="pub-field">
+          <span>Bluesky Handle / DID</span>
+          <input type="text" id="posse-bsky-id" placeholder="tu.bsky.social" autocomplete="off" />
+        </label>
+        <label class="pub-field">
+          <span>Bluesky App Password</span>
+          <input type="password" id="posse-bsky-pass" placeholder="xxxx-xxxx-xxxx-xxxx" autocomplete="off" />
+        </label>
+      </div>
+      <div class="gh-direct-grid">
+        <label class="pub-field">
+          <span>Mastodon Instancia URL <span id="posse-masto-badge" class="pub-badge" hidden>Configurado</span></span>
+          <input type="url" id="posse-masto-url" placeholder="https://mastodon.social" autocomplete="off" />
+        </label>
+        <label class="pub-field">
+          <span>Mastodon Access Token</span>
+          <input type="password" id="posse-masto-token" placeholder="Token de aplicación" autocomplete="off" />
+        </label>
+      </div>
+      <div class="gh-direct-actions">
+        <button type="button" id="posse-save-config-btn" class="pub-btn pub-btn-secondary">Guardar credenciales POSSE</button>
+      </div>
+      <p id="posse-config-status" class="pub-muted" role="status" aria-live="polite"></p>
+    </div>
+  </details>
+
+  <div class="pub-workspace">
+    <aside class="pub-sidebar" aria-label="Listado de Publications">
+      <div class="pub-sidebar-head">
+        <h2>Artículos</h2>
+      </div>
+      <p id="pub-list-loading" class="pub-muted">Cargando Publications…</p>
+      <p id="pub-list-empty" class="pub-muted" hidden>Todavía no hay Publications en el nodo.</p>
+      <ul id="pub-list" class="pub-list"></ul>
+    </aside>
+
+    <section class="pub-editor-pane" aria-label="Editor de publicación">
+      <form id="pub-form" class="pub-form">
+        <div class="pub-row-2">
+          <label class="pub-field">
+            <span>Título</span>
+            <input type="text" id="pub-title" maxlength="160" required placeholder="Título del artículo" />
+          </label>
+          <label class="pub-field">
+            <span>Slug</span>
+            <input type="text" id="pub-slug" maxlength="96" required placeholder="mi-articulo" pattern="^[a-z0-9]+(?:-[a-z0-9]+)*$" />
+          </label>
+        </div>
+
+        <label class="pub-field">
+          <span>Resumen (description)</span>
+          <input type="text" id="pub-description" maxlength="320" placeholder="Breve descripción para listados y SEO" />
+        </label>
+
+        <div class="pub-row-3">
+          <label class="pub-field">
+            <span>Flairs / Temas (separados por comas)</span>
+            <input type="text" id="pub-flairs" placeholder="guia, apw, arquitectura" />
+          </label>
+          <label class="pub-field">
+            <span>Estado</span>
+            <select id="pub-status">
+              <option value="draft">Borrador</option>
+              <option value="published">Publicada</option>
+            </select>
+          </label>
+          <label class="pub-field">
+            <span>Idioma</span>
+            <select id="pub-lang">
+              <option value="es">Español (es)</option>
+              <option value="en">English (en)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="pub-schedule-box">
+          <div class="pub-schedule-row">
+            <label class="pub-field pub-schedule-field">
+              <span>Programar publicación (opcional)</span>
+              <input type="datetime-local" id="pub-publish-at" />
+            </label>
+            <button type="button" id="pub-clear-schedule" class="pub-btn pub-btn-secondary">Quitar programación</button>
+            <span id="pub-editor-status-badge" class="pub-badge pub-badge-draft">Borrador</span>
+          </div>
+          <p id="pub-schedule-note" class="pub-muted" role="status" aria-live="polite"></p>
+        </div>
+
+        <details id="pub-repost-details" class="gh-direct-panel">
+          <summary>Repost / Cita / Opinión (opcional)</summary>
+          <div class="pub-grid-2">
+            <label class="pub-field">
+              <span>Tipo de publicación</span>
+              <select id="pub-repost-kind">
+                <option value="">Publicación original (sin repost)</option>
+                <option value="repost">Repost</option>
+                <option value="quote">Cita / Opinión (POV)</option>
+                <option value="reply">Respuesta</option>
+                <option value="reaction">Reacción</option>
+              </select>
+            </label>
+          </div>
+          <div id="pub-repost-fields" hidden>
+            <div class="pub-grid-2">
+              <label class="pub-field">
+                <span>URL original (https://...)</span>
+                <input type="url" id="pub-repost-url" placeholder="https://verared.github.io/nota" />
+              </label>
+              <label class="pub-field">
+                <span>Título original (opcional)</span>
+                <input type="text" id="pub-repost-title" maxlength="200" placeholder="Título del artículo citado" />
+              </label>
+              <label class="pub-field">
+                <span>Autor o sitio (opcional)</span>
+                <input type="text" id="pub-repost-author" maxlength="120" placeholder="Verared" />
+              </label>
+              <label class="pub-field">
+                <span>DID original (opcional)</span>
+                <input type="text" id="pub-repost-did" maxlength="200" placeholder="did:apw:..." />
+              </label>
+            </div>
+            <label class="pub-field">
+              <span>Extracto citado (opcional)</span>
+              <input type="text" id="pub-repost-excerpt" maxlength="400" placeholder="Cita breve en texto plano…" />
+            </label>
+            <p id="pub-repost-body-hint" class="pub-muted">
+              El cuerpo Markdown pasa a ser tu punto de vista / comentario (opcional).
+            </p>
+          </div>
+        </details>
+
+        <div class="pub-image-box">
+          <span class="pub-image-box-label">Insertar imagen (PNG, JPEG, WebP · máx. 4 MiB)</span>
+          <div class="pub-image-controls">
+            <select id="pub-img-origin" aria-label="Origen declarado de la imagen">
+              <option value="human">Humana</option>
+              <option value="ai">IA</option>
+              <option value="mixed">Mixta</option>
+            </select>
+            <button type="button" id="pub-img-btn" class="pub-btn pub-btn-secondary">Insertar imagen</button>
+            <input type="file" id="pub-img-file" accept="image/png,image/jpeg,image/webp" hidden />
+          </div>
+          <p id="pub-img-status" class="pub-muted" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="pub-tabs" role="tablist" aria-label="Modo de edición">
+          <button type="button" id="pub-tab-edit" class="pub-tab pub-tab-active" role="tab" aria-selected="true">Markdown</button>
+          <button type="button" id="pub-tab-preview" class="pub-tab" role="tab" aria-selected="false">Vista previa</button>
+        </div>
+
+        <label class="pub-field" id="pub-body-wrap">
+          <span class="sr-only">Contenido en Markdown</span>
+          <textarea id="pub-body" rows="16" placeholder="# Encabezado&#10;&#10;Escribe tu publicación en Markdown…"></textarea>
+        </label>
+
+        <div id="pub-preview" class="pub-preview" hidden></div>
+
+        <div class="pub-actions">
+          <button type="button" id="pub-save-draft" class="pub-btn pub-btn-secondary">Guardar borrador</button>
+          <button type="button" id="pub-toggle-publish" class="pub-btn pub-btn-primary">Publicar</button>
+          <button type="button" id="pub-syndicate-btn" class="pub-btn pub-btn-secondary" hidden>Sindicar (Bluesky / Mastodon)</button>
+          <button type="button" id="pub-webmentions-btn" class="pub-btn pub-btn-secondary" hidden>Enviar Webmentions</button>
+          <a id="pub-view-link" class="pub-btn pub-btn-secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver publicada</a>
+          <button type="button" id="pub-delete-btn" class="pub-btn pub-btn-danger" hidden>Eliminar</button>
+        </div>
+        <div id="pub-syndicate-results" class="pub-syndicate-results" hidden></div>
+        <p id="pub-feedback" class="pub-feedback" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+  </div>
+</BaseLayout>
+
+<script>
+  import {
+    canCreatePublicationDraft,
+    canDeletePublication,
+    canEditPublication,
+    canManageNodeAdmin,
+    canPublishOrSchedule,
+    canTriggerPosseSyndication,
+    canUploadImages,
+  } from "../../lib/rbac";
+  import {
+    getPublicationDisplayStatus,
+    renderSafeMarkdown,
+    slugifyTitle,
+    validateRepostOf,
+    type PublicationRepostOf,
+  } from "../../lib/publications";
+  import {
+    clearGitHubSession,
+    commitBinaryFile,
+    commitTextFile,
+    deleteFile,
+    detectClientImageFormat,
+    listDirectory,
+    parsePublicationMarkdown,
+    readGitHubSession,
+    readTextFile,
+    sanitizeImageFilename,
+    saveGitHubSession,
+    serializePublicationMarkdown,
+    verifyRepoAccess,
+    type GitHubSessionConfig,
+  } from "../../lib/github-direct-commit";
+
+  interface PublicationItem {
+    slug: string;
+    title: string;
+    description: string;
+    body: string;
+    flairs: string[];
+    status: "draft" | "published";
+    lang: "es" | "en";
+    pubDate: string;
+    publishAt?: string | null;
+    authorId?: string | null;
+    updatedAt: string;
+  }
+
+  const headerEl = document.querySelector<HTMLElement>(".pub-admin-header");
+  const rawBase = headerEl?.getAttribute("data-base-path") || "/";
+  const basePath = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
+
+  const bannerEl = document.getElementById("pub-node-banner") as HTMLElement;
+  const listLoadingEl = document.getElementById("pub-list-loading") as HTMLElement;
+  const listEmptyEl = document.getElementById("pub-list-empty") as HTMLElement;
+  const listEl = document.getElementById("pub-list") as HTMLUListElement;
+
+  const newBtn = document.getElementById("pub-new-btn") as HTMLButtonElement;
+  const titleInput = document.getElementById("pub-title") as HTMLInputElement;
+  const slugInput = document.getElementById("pub-slug") as HTMLInputElement;
+  const descInput = document.getElementById("pub-description") as HTMLInputElement;
+  const flairsInput = document.getElementById("pub-flairs") as HTMLInputElement;
+  const statusSelect = document.getElementById("pub-status") as HTMLSelectElement;
+  const langSelect = document.getElementById("pub-lang") as HTMLSelectElement;
+  const publishAtInput = document.getElementById("pub-publish-at") as HTMLInputElement;
+  const clearScheduleBtn = document.getElementById("pub-clear-schedule") as HTMLButtonElement;
+  const editorStatusBadge = document.getElementById("pub-editor-status-badge") as HTMLElement;
+  const scheduleNoteEl = document.getElementById("pub-schedule-note") as HTMLElement;
+  const bodyTextarea = document.getElementById("pub-body") as HTMLTextAreaElement;
+  const bodyWrap = document.getElementById("pub-body-wrap") as HTMLElement;
+  const previewEl = document.getElementById("pub-preview") as HTMLElement;
+  const tabEditBtn = document.getElementById("pub-tab-edit") as HTMLButtonElement;
+  const tabPreviewBtn = document.getElementById("pub-tab-preview") as HTMLButtonElement;
+
+  const saveDraftBtn = document.getElementById("pub-save-draft") as HTMLButtonElement;
+  const togglePublishBtn = document.getElementById("pub-toggle-publish") as HTMLButtonElement;
+  const viewLink = document.getElementById("pub-view-link") as HTMLAnchorElement;
+  const deleteBtn = document.getElementById("pub-delete-btn") as HTMLButtonElement;
+  const feedbackEl = document.getElementById("pub-feedback") as HTMLElement;
+
+  const imgOriginSelect = document.getElementById("pub-img-origin") as HTMLSelectElement;
+  const imgBtn = document.getElementById("pub-img-btn") as HTMLButtonElement;
+  const imgFile = document.getElementById("pub-img-file") as HTMLInputElement;
+  const imgStatusEl = document.getElementById("pub-img-status") as HTMLElement;
+
+  const roleNoticeEl = document.getElementById("pub-role-notice") as HTMLElement;
+  const posseDetailsEl = document.getElementById("posse-config-details") as HTMLDetailsElement;
+  const scheduleBoxEl = document.querySelector<HTMLElement>(".pub-schedule-box");
+
+  let editingSlug: string | null = null;
+  let editingPub: PublicationItem | null = null;
+  let slugManuallyEdited = false;
+  let deleteArmed = false;
+  let currentUser: { id: string | null; role: string } | null = null;
+
+  function applyRoleUi(targetPub: PublicationItem | null = editingPub): void {
+    if (ghSession || !currentUser) {
+      roleNoticeEl.hidden = true;
+      return;
+    }
+    const role = currentUser.role;
+    const canDraft = canCreatePublicationDraft(role);
+    const canPublish = canPublishOrSchedule(role);
+    const canSyndicate = canTriggerPosseSyndication(role);
+    const canNodeAdmin = canManageNodeAdmin(role);
+    const canImg = canUploadImages(role);
+    const canEditTarget = targetPub
+      ? canEditPublication(role, currentUser.id, targetPub)
+      : canDraft;
+    const canDeleteTarget = targetPub
+      ? canDeletePublication(role, currentUser.id, targetPub)
+      : false;
+
+    roleNoticeEl.hidden = false;
+    if (role === "author") {
+      roleNoticeEl.textContent =
+        "Rol: Autor — puedes crear y editar tus borradores; un Editor o Admin debe publicarlos.";
+    } else if (role === "editor") {
+      roleNoticeEl.textContent =
+        "Rol: Editor — puedes editar, programar, publicar y sindicar Publications. La configuración POSSE es solo Admin.";
+    } else if (role === "viewer") {
+      roleNoticeEl.textContent = "Rol: Lector (solo lectura).";
+    } else {
+      roleNoticeEl.hidden = true;
+    }
+
+    newBtn.hidden = !canDraft;
+    imgBtn.disabled = !canImg || !canEditTarget;
+    posseDetailsEl.hidden = !canNodeAdmin;
+    if (!canSyndicate) {
+      syndicateBtn.hidden = true;
+      webmentionsBtn.hidden = true;
+    }
+
+    const pubOpt = statusSelect.querySelector<HTMLOptionElement>('option[value="published"]');
+    if (pubOpt) pubOpt.disabled = !canPublish;
+    if (!canPublish) {
+      statusSelect.value = "draft";
+      togglePublishBtn.hidden = true;
+      if (scheduleBoxEl) scheduleBoxEl.hidden = true;
+    } else {
+      togglePublishBtn.hidden = false;
+      if (scheduleBoxEl) scheduleBoxEl.hidden = false;
+    }
+
+    titleInput.readOnly = !canEditTarget;
+    descInput.readOnly = !canEditTarget;
+    flairsInput.readOnly = !canEditTarget;
+    bodyTextarea.readOnly = !canEditTarget;
+    statusSelect.disabled = !canEditTarget || !canPublish;
+    langSelect.disabled = !canEditTarget;
+    saveDraftBtn.disabled = !canEditTarget;
+    saveDraftBtn.hidden = !canDraft;
+
+    if (targetPub) {
+      deleteBtn.hidden = !canDeleteTarget;
+      if (!canEditTarget && role === "author") {
+        setFeedback("error", "Solo lectura: solo puedes editar tus propios borradores.");
+      }
+    }
+  }
+
+  function isoToLocalDatetimeInput(iso: string | null | undefined): string {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function localDatetimeInputToIso(val: string): string | null {
+    const trimmed = String(val || "").trim();
+    if (!trimmed) return null;
+    const d = new Date(trimmed);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+
+  function formatScheduledDate(iso: string): string {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString("es-CL", { dateStyle: "medium", timeStyle: "short" });
+  }
+
+  function updateScheduleUi(): void {
+    const publishAtIso = localDatetimeInputToIso(publishAtInput.value);
+    const displayStatus = getPublicationDisplayStatus({
+      status: statusSelect.value,
+      publishAt: publishAtIso,
+    });
+    editorStatusBadge.className = `pub-badge pub-badge-${displayStatus}`;
+    if (displayStatus === "scheduled" && publishAtIso) {
+      editorStatusBadge.textContent = "Programada";
+      viewLink.hidden = true;
+      syndicateBtn.hidden = true;
+      scheduleNoteEl.textContent = ghSession
+        ? `Programada para ${formatScheduledDate(publishAtIso)}. En GitHub Pages puro aparecerá en el siguiente build/deploy tras cumplirse esa fecha.`
+        : `Programada para ${formatScheduledDate(publishAtIso)}. Permanecerá oculta (404) y bloqueada para sindicación POSSE hasta esa fecha.`;
+    } else if (displayStatus === "published") {
+      editorStatusBadge.textContent = "Publicada";
+      scheduleNoteEl.textContent = ghSession
+        ? "En modo GitHub Directo / estático, si programas una fecha futura se ocultará en compilación hasta el siguiente deploy tras esa fecha."
+        : "";
+    } else {
+      editorStatusBadge.textContent = "Borrador";
+      scheduleNoteEl.textContent = publishAtIso
+        ? `Fecha programada (${formatScheduledDate(publishAtIso)}) inactiva mientras esté en Borrador.`
+        : "";
+    }
+  }
+
+  function setFeedback(kind: "ok" | "error", msg: string): void {
+    feedbackEl.textContent = msg;
+    feedbackEl.setAttribute("data-kind", kind);
+  }
+
+  function showNodeUnavailable(msg: string): void {
+    bannerEl.hidden = false;
+    bannerEl.textContent = msg;
+  }
+
+  function parseFlairsInput(raw: string): string[] {
+    return raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 10);
+  }
+
+  function resetForm(): void {
+    editingSlug = null;
+    editingPub = null;
+    slugManuallyEdited = false;
+    deleteArmed = false;
+    titleInput.value = "";
+    slugInput.value = "";
+    slugInput.readOnly = false;
+    descInput.value = "";
+    flairsInput.value = "";
+    statusSelect.value = "draft";
+    langSelect.value = "es";
+    publishAtInput.value = "";
+    bodyTextarea.value = "";
+    deleteBtn.hidden = true;
+    deleteBtn.textContent = "Eliminar";
+    viewLink.hidden = true;
+    syndicateBtn.hidden = true;
+    webmentionsBtn.hidden = true;
+    syndicateResultsEl.hidden = true;
+    syndicateResultsEl.innerHTML = "";
+    repostKindSelect.value = "";
+    repostUrlInput.value = "";
+    repostTitleInput.value = "";
+    repostAuthorInput.value = "";
+    repostExcerptInput.value = "";
+    repostDidInput.value = "";
+    if (repostDetailsEl) repostDetailsEl.open = false;
+    updateRepostUi();
+    togglePublishBtn.textContent = "Publicar";
+    updateScheduleUi();
+    setFeedback("ok", "");
+    applyRoleUi(null);
+    switchTab("edit");
+  }
+
+  const repostDetailsEl = document.getElementById("pub-repost-details") as HTMLDetailsElement;
+  const repostKindSelect = document.getElementById("pub-repost-kind") as HTMLSelectElement;
+  const repostFieldsEl = document.getElementById("pub-repost-fields") as HTMLElement;
+  const repostUrlInput = document.getElementById("pub-repost-url") as HTMLInputElement;
+  const repostTitleInput = document.getElementById("pub-repost-title") as HTMLInputElement;
+  const repostAuthorInput = document.getElementById("pub-repost-author") as HTMLInputElement;
+  const repostExcerptInput = document.getElementById("pub-repost-excerpt") as HTMLInputElement;
+  const repostDidInput = document.getElementById("pub-repost-did") as HTMLInputElement;
+
+  function updateRepostUi(): void {
+    const hasKind = Boolean(repostKindSelect?.value);
+    if (repostFieldsEl) repostFieldsEl.hidden = !hasKind;
+  }
+
+  repostKindSelect?.addEventListener("change", updateRepostUi);
+
+  function loadIntoForm(pub: PublicationItem & { repostOf?: PublicationRepostOf | null }): void {
+    editingSlug = pub.slug;
+    editingPub = pub;
+    slugManuallyEdited = true;
+    deleteArmed = false;
+    titleInput.value = pub.title;
+    slugInput.value = pub.slug;
+    slugInput.readOnly = true;
+    descInput.value = pub.description || "";
+    flairsInput.value = (pub.flairs || []).join(", ");
+    statusSelect.value = pub.status;
+    langSelect.value = pub.lang || "es";
+    publishAtInput.value = isoToLocalDatetimeInput(pub.publishAt);
+    bodyTextarea.value = pub.body || "";
+    if (pub.repostOf) {
+      repostKindSelect.value = pub.repostOf.kind;
+      repostUrlInput.value = pub.repostOf.url || "";
+      repostTitleInput.value = pub.repostOf.title || "";
+      repostAuthorInput.value = pub.repostOf.author || "";
+      repostExcerptInput.value = pub.repostOf.excerpt || "";
+      repostDidInput.value = pub.repostOf.did || "";
+      if (repostDetailsEl) repostDetailsEl.open = true;
+    } else {
+      repostKindSelect.value = "";
+      repostUrlInput.value = "";
+      repostTitleInput.value = "";
+      repostAuthorInput.value = "";
+      repostExcerptInput.value = "";
+      repostDidInput.value = "";
+      if (repostDetailsEl) repostDetailsEl.open = false;
+    }
+    updateRepostUi();
+    deleteBtn.hidden = false;
+    deleteBtn.textContent = "Eliminar";
+
+    const displayStatus = getPublicationDisplayStatus(pub);
+    if (displayStatus === "published") {
+      viewLink.hidden = false;
+      viewLink.href = `${basePath}blog/${encodeURIComponent(pub.slug)}/`;
+      const canOut = !ghSession && (currentUser ? canTriggerPosseSyndication(currentUser.role) : true);
+      syndicateBtn.hidden = !canOut;
+      webmentionsBtn.hidden = !canOut;
+      togglePublishBtn.textContent = "Pasar a borrador";
+      if (!ghSession) void loadSyndications(pub.slug);
+    } else if (displayStatus === "scheduled") {
+      viewLink.hidden = true;
+      syndicateBtn.hidden = true;
+      webmentionsBtn.hidden = true;
+      syndicateResultsEl.hidden = true;
+      syndicateResultsEl.innerHTML = "";
+      togglePublishBtn.textContent = "Pasar a borrador";
+    } else {
+      viewLink.hidden = true;
+      syndicateBtn.hidden = true;
+      webmentionsBtn.hidden = true;
+      syndicateResultsEl.hidden = true;
+      syndicateResultsEl.innerHTML = "";
+      togglePublishBtn.textContent = "Publicar";
+    }
+    updateScheduleUi();
+    setFeedback("ok", "");
+    applyRoleUi(pub);
+    switchTab("edit");
+  }
+
+  function switchTab(mode: "edit" | "preview"): void {
+    const isPreview = mode === "preview";
+    bodyWrap.hidden = isPreview;
+    previewEl.hidden = !isPreview;
+    tabEditBtn.classList.toggle("pub-tab-active", !isPreview);
+    tabPreviewBtn.classList.toggle("pub-tab-active", isPreview);
+    tabEditBtn.setAttribute("aria-selected", String(!isPreview));
+    tabPreviewBtn.setAttribute("aria-selected", String(isPreview));
+    if (isPreview) {
+      previewEl.innerHTML = renderSafeMarkdown(bodyTextarea.value) || "<p><em>Sin contenido aún.</em></p>";
+    }
+  }
+
+  function renderList(items: PublicationItem[]): void {
+    listEl.innerHTML = "";
+    listEmptyEl.hidden = items.length > 0;
+    for (const pub of items) {
+      const li = document.createElement("li");
+      li.className = "pub-list-item";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pub-list-btn";
+      if (editingSlug === pub.slug) btn.classList.add("pub-list-btn-active");
+
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "pub-list-title";
+      titleSpan.textContent = pub.title;
+
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "pub-list-meta";
+      const displayStatus = getPublicationDisplayStatus(pub);
+      const badge = document.createElement("span");
+      badge.className = `pub-badge pub-badge-${displayStatus}`;
+      badge.textContent =
+        displayStatus === "published"
+          ? "Publicada"
+          : displayStatus === "scheduled" && pub.publishAt
+            ? `Programada · ${formatScheduledDate(pub.publishAt)}`
+            : "Borrador";
+      metaSpan.appendChild(badge);
+      if (pub.flairs?.length) {
+        const fl = document.createElement("span");
+        fl.textContent = ` · ${pub.flairs.join(", ")}`;
+        metaSpan.appendChild(fl);
+      }
+
+      btn.appendChild(titleSpan);
+      btn.appendChild(metaSpan);
+      btn.addEventListener("click", () => {
+        loadIntoForm(pub);
+        renderList(items);
+      });
+      li.appendChild(btn);
+      listEl.appendChild(li);
+    }
+  }
+
+  const ghDetails = document.getElementById("gh-direct-details") as HTMLDetailsElement;
+  const ghRepoInput = document.getElementById("gh-repo") as HTMLInputElement;
+  const ghBranchInput = document.getElementById("gh-branch") as HTMLInputElement;
+  const ghProfileInput = document.getElementById("gh-profile") as HTMLInputElement;
+  const ghTokenInput = document.getElementById("gh-token") as HTMLInputElement;
+  const ghConnectBtn = document.getElementById("gh-connect-btn") as HTMLButtonElement;
+  const ghDisconnectBtn = document.getElementById("gh-disconnect-btn") as HTMLButtonElement;
+  const ghStatusEl = document.getElementById("gh-direct-status") as HTMLElement;
+
+  let ghSession: GitHubSessionConfig | null = readGitHubSession();
+  const ghShas = new Map<string, string>();
+
+  function applyGitHubUi(cfg: GitHubSessionConfig | null, message = ""): void {
+    if (cfg) {
+      ghDetails.open = true;
+      ghRepoInput.value = cfg.repo;
+      ghBranchInput.value = cfg.branch;
+      ghProfileInput.value = cfg.profile;
+      ghTokenInput.value = "";
+      ghDisconnectBtn.hidden = false;
+      ghStatusEl.textContent = message || `Conectado a ${cfg.repo} (${cfg.branch}, perfil ${cfg.profile}).`;
+    } else {
+      ghDisconnectBtn.hidden = true;
+      ghStatusEl.textContent = message;
+    }
+  }
+
+  if (ghSession) applyGitHubUi(ghSession);
+
+  ghConnectBtn.addEventListener("click", async () => {
+    ghStatusEl.textContent = "Verificando acceso en GitHub…";
+    try {
+      const saved = saveGitHubSession({
+        repo: ghRepoInput.value,
+        branch: ghBranchInput.value || "main",
+        profile: ghProfileInput.value || "starter",
+        token: ghTokenInput.value,
+      });
+      await verifyRepoAccess(saved);
+      ghSession = saved;
+      bannerEl.hidden = true;
+      applyGitHubUi(saved);
+      resetForm();
+      await refreshList();
+    } catch (err) {
+      clearGitHubSession();
+      ghSession = null;
+      applyGitHubUi(null, `No se pudo conectar: ${(err as Error).message}`);
+    }
+  });
+
+  ghDisconnectBtn.addEventListener("click", () => {
+    clearGitHubSession();
+    ghSession = null;
+    ghShas.clear();
+    applyGitHubUi(null, "Token borrado de sessionStorage.");
+    resetForm();
+    void refreshList();
+  });
+
+  async function refreshList(): Promise<void> {
+    listLoadingEl.hidden = false;
+    if (ghSession) {
+      try {
+        const entries = await listDirectory(ghSession, `site-profiles/${ghSession.profile}/posts`);
+        const items: PublicationItem[] = [];
+        for (const entry of entries) {
+          if (!entry.name.endsWith(".md")) continue;
+          const postSlug = entry.name.slice(0, -".md".length);
+          const file = await readTextFile(ghSession, entry.path);
+          if (!file) continue;
+          ghShas.set(postSlug, file.sha);
+          const parsed = parsePublicationMarkdown(file.content, postSlug);
+          items.push({ ...parsed, updatedAt: parsed.pubDate });
+        }
+        items.sort((a, b) => b.pubDate.localeCompare(a.pubDate));
+        listLoadingEl.hidden = true;
+        renderList(items);
+      } catch (err) {
+        listLoadingEl.hidden = true;
+        setFeedback("error", `No se pudo leer GitHub: ${(err as Error).message}`);
+      }
+      return;
+    }
+
+    try {
+      const res = await fetch(`${basePath}admin/api/publications`, { credentials: "same-origin" });
+      if (res.status === 401) {
+        window.location.href = `${basePath}admin/login`;
+        return;
+      }
+      if (res.status === 404 || res.status === 501 || res.status === 503) {
+        listLoadingEl.hidden = true;
+        ghDetails.open = true;
+        showNodeUnavailable("El editor de Publications no detectó un nodo activo. Conecta tu Fine-Grained PAT en «Modo GitHub Directo» arriba para editar en GitHub Pages.");
+        return;
+      }
+      if (!res.ok) {
+        listLoadingEl.hidden = true;
+        setFeedback("error", `No se pudo cargar el listado (HTTP ${res.status}).`);
+        return;
+      }
+      const data = (await res.json()) as { publications?: PublicationItem[] };
+      listLoadingEl.hidden = true;
+      renderList(data.publications ?? []);
+    } catch {
+      listLoadingEl.hidden = true;
+      ghDetails.open = true;
+      showNodeUnavailable("Sin conexión con la API del nodo. Puedes usar «Modo GitHub Directo» arriba.");
+    }
+  }
+
+  async function savePublication(targetStatus: "draft" | "published"): Promise<void> {
+    const title = titleInput.value.trim();
+    const slug = slugInput.value.trim().toLowerCase();
+    if (!title || !slug) {
+      setFeedback("error", "Título y slug son obligatorios.");
+      return;
+    }
+    if (publishAtInput.value.trim() && !localDatetimeInputToIso(publishAtInput.value)) {
+      setFeedback("error", "La fecha de programación no es válida.");
+      return;
+    }
+    const publishAt = localDatetimeInputToIso(publishAtInput.value);
+    let repostOf: PublicationRepostOf | null = null;
+    if (repostKindSelect?.value) {
+      const repostCheck = validateRepostOf({
+        kind: repostKindSelect.value,
+        url: repostUrlInput.value.trim(),
+        title: repostTitleInput.value.trim() || undefined,
+        author: repostAuthorInput.value.trim() || undefined,
+        excerpt: repostExcerptInput.value.trim() || undefined,
+        did: repostDidInput.value.trim() || undefined,
+      });
+      if (!repostCheck.valid) {
+        setFeedback("error", repostCheck.error);
+        return;
+      }
+      repostOf = repostCheck.value;
+    }
+
+    const payload = {
+      title,
+      slug,
+      description: descInput.value.trim(),
+      flairs: parseFlairsInput(flairsInput.value),
+      status: targetStatus,
+      lang: (langSelect.value === "en" ? "en" : "es") as "es" | "en",
+      publishAt,
+      repostOf,
+      body: bodyTextarea.value,
+    };
+
+    if (ghSession) {
+      try {
+        const md = serializePublicationMarkdown(payload);
+        const filePath = `site-profiles/${ghSession.profile}/posts/${slug}.md`;
+        const res = await commitTextFile(
+          ghSession,
+          filePath,
+          md,
+          `chore(publications): ${editingSlug ? "update" : "create"} ${slug}`,
+          ghShas.get(slug)
+        );
+        if (res.sha) ghShas.set(slug, res.sha);
+        loadIntoForm({
+          ...payload,
+          pubDate: new Date().toISOString().slice(0, 10),
+          updatedAt: new Date().toISOString(),
+        });
+        await refreshList();
+        setFeedback("ok", `Guardado en GitHub (${res.commitSha.slice(0, 7)}). GitHub Actions recompilará el sitio en unos segundos.`);
+      } catch (err) {
+        setFeedback("error", `Error al guardar en GitHub: ${(err as Error).message}`);
+      }
+      return;
+    }
+
+    try {
+      const isUpdate = editingSlug !== null;
+      const url = isUpdate
+        ? `${basePath}admin/api/publications/${encodeURIComponent(editingSlug!)}`
+        : `${basePath}admin/api/publications`;
+      const res = await fetch(url, {
+        method: isUpdate ? "PUT" : "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string; publication?: PublicationItem };
+      if (!res.ok || !data.publication) {
+        setFeedback("error", data.message || `No se pudo guardar (HTTP ${res.status}).`);
+        return;
+      }
+      loadIntoForm(data.publication);
+      await refreshList();
+      const savedStatus = getPublicationDisplayStatus(data.publication);
+      setFeedback(
+        "ok",
+        savedStatus === "scheduled" && data.publication.publishAt
+          ? `Publicación programada para ${formatScheduledDate(data.publication.publishAt)}.`
+          : savedStatus === "published"
+            ? "Publicación guardada y publicada en vivo."
+            : "Borrador guardado."
+      );
+    } catch {
+      setFeedback("error", "Error de red al guardar la publicación.");
+    }
+  }
+
+  titleInput.addEventListener("input", () => {
+    if (!editingSlug && !slugManuallyEdited) {
+      slugInput.value = slugifyTitle(titleInput.value);
+    }
+  });
+  slugInput.addEventListener("input", () => {
+    slugManuallyEdited = true;
+  });
+  clearScheduleBtn.addEventListener("click", () => {
+    publishAtInput.value = "";
+    updateScheduleUi();
+  });
+  publishAtInput.addEventListener("input", () => updateScheduleUi());
+  publishAtInput.addEventListener("change", () => updateScheduleUi());
+  statusSelect.addEventListener("change", () => updateScheduleUi());
+
+  newBtn.addEventListener("click", () => resetForm());
+  tabEditBtn.addEventListener("click", () => switchTab("edit"));
+  tabPreviewBtn.addEventListener("click", () => switchTab("preview"));
+
+  saveDraftBtn.addEventListener("click", () => savePublication("draft"));
+  togglePublishBtn.addEventListener("click", () => {
+    const nextStatus = statusSelect.value === "published" ? "draft" : "published";
+    savePublication(nextStatus);
+  });
+
+  deleteBtn.addEventListener("click", async () => {
+    if (!editingSlug) return;
+    if (!deleteArmed) {
+      deleteArmed = true;
+      deleteBtn.textContent = "Confirmar eliminación";
+      return;
+    }
+    if (ghSession) {
+      try {
+        const filePath = `site-profiles/${ghSession.profile}/posts/${editingSlug}.md`;
+        const sha = ghShas.get(editingSlug) || (await readTextFile(ghSession, filePath))?.sha;
+        if (!sha) {
+          setFeedback("error", "No se encontró el archivo en GitHub.");
+          return;
+        }
+        await deleteFile(ghSession, filePath, `chore(publications): delete ${editingSlug}`, sha);
+        ghShas.delete(editingSlug);
+        resetForm();
+        await refreshList();
+        setFeedback("ok", "Publicación eliminada en GitHub.");
+      } catch (err) {
+        setFeedback("error", `Error al eliminar en GitHub: ${(err as Error).message}`);
+      }
+      return;
+    }
+    try {
+      const res = await fetch(`${basePath}admin/api/publications/${encodeURIComponent(editingSlug)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      if (!res.ok) {
+        setFeedback("error", `No se pudo eliminar (HTTP ${res.status}).`);
+        return;
+      }
+      resetForm();
+      await refreshList();
+      setFeedback("ok", "Publicación eliminada.");
+    } catch {
+      setFeedback("error", "Error de red al eliminar la publicación.");
+    }
+  });
+
+  function bytesToBase64(bytes: Uint8Array): string {
+    const CHUNK = 0x8000;
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+    }
+    return btoa(bin);
+  }
+
+  function insertAtCursor(textarea: HTMLTextAreaElement, snippet: string): void {
+    const start = textarea.selectionStart ?? textarea.value.length;
+    const end = textarea.selectionEnd ?? textarea.value.length;
+    textarea.value = textarea.value.slice(0, start) + snippet + textarea.value.slice(end);
+    textarea.selectionStart = textarea.selectionEnd = start + snippet.length;
+    textarea.focus();
+  }
+
+  imgBtn.addEventListener("click", () => imgFile.click());
+  imgFile.addEventListener("change", async () => {
+    const file = imgFile.files?.[0];
+    if (!file) return;
+    const mime = (file.type || "").toLowerCase();
+    if (mime && !["image/png", "image/jpeg", "image/webp"].includes(mime)) {
+      imgStatusEl.textContent = "Formato no soportado: usa PNG, JPEG o WebP.";
+      imgFile.value = "";
+      return;
+    }
+    if (file.size === 0 || file.size > 4 * 1024 * 1024) {
+      imgStatusEl.textContent = "La imagen debe pesar entre 1 byte y 4 MiB.";
+      imgFile.value = "";
+      return;
+    }
+    imgBtn.disabled = true;
+    imgStatusEl.textContent = ghSession ? "Subiendo imagen a GitHub…" : "Subiendo y firmando imagen…";
+    try {
+      const buf = await file.arrayBuffer();
+      const rawBytes = new Uint8Array(buf);
+      const alt = file.name.replace(/\.[^.]+$/, "").replace(/[\[\]]/g, "") || "Imagen";
+
+      if (ghSession) {
+        const fmt = detectClientImageFormat(rawBytes);
+        if (!fmt) {
+          imgStatusEl.textContent = "Cabecera binaria no válida: usa PNG, JPEG o WebP.";
+          return;
+        }
+        const filename = sanitizeImageFilename(alt, fmt.ext);
+        await commitBinaryFile(ghSession, `public/images/${filename}`, rawBytes, `chore(media): upload ${filename}`);
+        insertAtCursor(bodyTextarea, `![${alt}](${basePath}images/${filename})`);
+        imgStatusEl.textContent = "Imagen subida a public/images/ e insertada en el Markdown.";
+        return;
+      }
+
+      const imageBase64 = bytesToBase64(rawBytes);
+      const res = await fetch(`${basePath}admin/api/cloud-images`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          imageBase64,
+          declaredOrigin: imgOriginSelect.value || "human",
+          contentType: mime || undefined,
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { message?: string; image?: { imageId?: string } };
+      if (!res.ok || !body?.image?.imageId) {
+        imgStatusEl.textContent = body.message || `No se pudo subir la imagen (HTTP ${res.status}).`;
+        return;
+      }
+      const imgUrl = `${basePath}images/${encodeURIComponent(body.image.imageId)}`;
+      insertAtCursor(bodyTextarea, `![${alt}](${imgUrl})`);
+      imgStatusEl.textContent = "Imagen subida, firmada e insertada en el Markdown.";
+    } catch (err) {
+      imgStatusEl.textContent = ghSession
+        ? `No se pudo subir la imagen a GitHub: ${(err as Error).message}`
+        : "No se pudo conectar con /admin/api/cloud-images.";
+    } finally {
+      imgBtn.disabled = false;
+      imgFile.value = "";
+    }
+  });
+
+  const syndicateBtn = document.getElementById("pub-syndicate-btn") as HTMLButtonElement;
+  const webmentionsBtn = document.getElementById("pub-webmentions-btn") as HTMLButtonElement;
+  const syndicateResultsEl = document.getElementById("pub-syndicate-results") as HTMLElement;
+  const posseStaticNotice = document.getElementById("posse-static-notice") as HTMLElement;
+  const posseConfigFields = document.getElementById("posse-config-fields") as HTMLElement;
+  const posseBskyBadge = document.getElementById("posse-bsky-badge") as HTMLElement;
+  const posseBskyPds = document.getElementById("posse-bsky-pds") as HTMLInputElement;
+  const posseBskyId = document.getElementById("posse-bsky-id") as HTMLInputElement;
+  const posseBskyPass = document.getElementById("posse-bsky-pass") as HTMLInputElement;
+  const posseMastoBadge = document.getElementById("posse-masto-badge") as HTMLElement;
+  const posseMastoUrl = document.getElementById("posse-masto-url") as HTMLInputElement;
+  const posseMastoToken = document.getElementById("posse-masto-token") as HTMLInputElement;
+  const posseSaveConfigBtn = document.getElementById("posse-save-config-btn") as HTMLButtonElement;
+  const posseConfigStatus = document.getElementById("posse-config-status") as HTMLElement;
+
+  function renderSyndicationMirrors(
+    mirrors: Array<{ provider: string; status: string; remoteUri?: string; remoteUrl?: string; errorMessage?: string | null }>
+  ): void {
+    syndicateResultsEl.innerHTML = "";
+    if (!mirrors.length) {
+      syndicateResultsEl.hidden = true;
+      return;
+    }
+    syndicateResultsEl.hidden = false;
+    for (const m of mirrors) {
+      const row = document.createElement("p");
+      row.className = "pub-muted";
+      const label = m.provider === "atproto" ? "Bluesky" : "Mastodon";
+      if (m.status === "synced" && m.remoteUrl) {
+        row.textContent = `${label}: `;
+        const a = document.createElement("a");
+        a.href = m.remoteUrl;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = m.remoteUrl;
+        row.appendChild(a);
+        if (m.remoteUri) {
+          const uriSpan = document.createElement("span");
+          uriSpan.textContent = ` (${m.remoteUri})`;
+          row.appendChild(uriSpan);
+        }
+      } else if (m.status === "not_configured") {
+        row.textContent = `${label}: no configurado.`;
+      } else {
+        row.textContent = `${label}: error (${m.errorMessage || "fallo remoto"}).`;
+      }
+      syndicateResultsEl.appendChild(row);
+    }
+  }
+
+  async function loadSyndications(postSlug: string): Promise<void> {
+    if (ghSession) return;
+    try {
+      const res = await fetch(`${basePath}admin/api/publications/${encodeURIComponent(postSlug)}/syndicate`, {
+        credentials: "same-origin",
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { syndications?: any[] };
+      renderSyndicationMirrors(data.syndications ?? []);
+    } catch {
+      // ignore on static host
+    }
+  }
+
+  async function refreshPosseConfig(): Promise<void> {
+    if (ghSession) {
+      posseStaticNotice.hidden = false;
+      posseConfigFields.hidden = true;
+      return;
+    }
+    try {
+      const res = await fetch(`${basePath}admin/api/posse/config`, { credentials: "same-origin" });
+      if (res.status === 404 || res.status === 501 || res.status === 503) {
+        posseStaticNotice.hidden = false;
+        posseConfigFields.hidden = true;
+        return;
+      }
+      if (!res.ok) return;
+      posseStaticNotice.hidden = true;
+      posseConfigFields.hidden = false;
+      const cfg = (await res.json()) as {
+        atproto?: { configured?: boolean; pdsUrl?: string; identifier?: string };
+        mastodon?: { configured?: boolean; instanceUrl?: string };
+      };
+      if (cfg.atproto) {
+        posseBskyBadge.hidden = !cfg.atproto.configured;
+        posseBskyPds.value = cfg.atproto.pdsUrl || "https://bsky.social";
+        posseBskyId.value = cfg.atproto.identifier || "";
+      }
+      if (cfg.mastodon) {
+        posseMastoBadge.hidden = !cfg.mastodon.configured;
+        posseMastoUrl.value = cfg.mastodon.instanceUrl || "";
+      }
+    } catch {
+      posseStaticNotice.hidden = false;
+      posseConfigFields.hidden = true;
+    }
+  }
+
+  posseSaveConfigBtn.addEventListener("click", async () => {
+    posseConfigStatus.textContent = "Guardando credenciales…";
+    const body: Record<string, unknown> = {};
+    if (posseBskyId.value.trim() && posseBskyPass.value.trim()) {
+      body.atproto = {
+        pdsUrl: posseBskyPds.value.trim() || "https://bsky.social",
+        identifier: posseBskyId.value.trim(),
+        appPassword: posseBskyPass.value.trim(),
+      };
+    }
+    if (posseMastoUrl.value.trim() && posseMastoToken.value.trim()) {
+      body.mastodon = {
+        instanceUrl: posseMastoUrl.value.trim(),
+        accessToken: posseMastoToken.value.trim(),
+      };
+    }
+    if (!body.atproto && !body.mastodon) {
+      posseConfigStatus.textContent = "Completa las credenciales de Bluesky y/o Mastodon para guardar.";
+      return;
+    }
+    try {
+      const res = await fetch(`${basePath}admin/api/posse/config`, {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json().catch(() => ({}))) as { message?: string };
+      if (!res.ok) {
+        posseConfigStatus.textContent = data.message || `No se pudo guardar (HTTP ${res.status}).`;
+        return;
+      }
+      posseBskyPass.value = "";
+      posseMastoToken.value = "";
+      await refreshPosseConfig();
+      posseConfigStatus.textContent = "Credenciales POSSE guardadas y cifradas en el servidor.";
+    } catch {
+      posseConfigStatus.textContent = "Error de red al guardar credenciales POSSE.";
+    }
+  });
+
+  syndicateBtn.addEventListener("click", async () => {
+    if (!editingSlug || ghSession) return;
+    syndicateBtn.disabled = true;
+    setFeedback("ok", "Sindicando hacia Bluesky / Mastodon…");
+    try {
+      const res = await fetch(`${basePath}admin/api/publications/${encodeURIComponent(editingSlug)}/syndicate`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ providers: ["atproto", "mastodon"] }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        results?: Record<string, { status: string; mirror?: any; message?: string }>;
+        syndications?: any[];
+      };
+      if (!res.ok) {
+        setFeedback("error", data.message || `No se pudo sindicar (HTTP ${res.status}).`);
+        return;
+      }
+      const combined = Object.entries(data.results || {}).map(([provider, r]) => ({
+        provider,
+        status: r.status,
+        remoteUri: r.mirror?.remoteUri,
+        remoteUrl: r.mirror?.remoteUrl,
+        errorMessage: r.message,
+      }));
+      renderSyndicationMirrors(combined.length ? combined : (data.syndications ?? []));
+      setFeedback("ok", "Sindicación completada.");
+    } catch {
+      setFeedback("error", "Error de red al sindicar.");
+    } finally {
+      syndicateBtn.disabled = false;
+    }
+  });
+
+  webmentionsBtn.addEventListener("click", async () => {
+    if (!editingSlug || ghSession) return;
+    webmentionsBtn.disabled = true;
+    setFeedback("ok", "Enviando Webmentions salientes…");
+    try {
+      const res = await fetch(`${basePath}admin/api/publications/${encodeURIComponent(editingSlug)}/webmentions`, {
+        method: "POST",
+        credentials: "same-origin",
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        sent?: unknown[];
+        skipped?: unknown[];
+        failed?: unknown[];
+      };
+      if (!res.ok) {
+        setFeedback("error", data.message || `No se pudieron enviar Webmentions (HTTP ${res.status}).`);
+        return;
+      }
+      const s = data.sent?.length ?? 0;
+      const sk = data.skipped?.length ?? 0;
+      const f = data.failed?.length ?? 0;
+      setFeedback("ok", `Webmentions: ${s} enviadas, ${sk} sin endpoint, ${f} fallidas.`);
+    } catch {
+      setFeedback("error", "Error de red al enviar Webmentions.");
+    } finally {
+      webmentionsBtn.disabled = false;
+    }
+  });
+
+  async function loadCurrentUser(): Promise<void> {
+    if (ghSession) return;
+    try {
+      const res = await fetch(`${basePath}admin/api/me`, { credentials: "same-origin" });
+      if (!res.ok) return;
+      const data = (await res.json()) as { id?: string | null; role?: string };
+      if (data && typeof data.role === "string") {
+        currentUser = { id: data.id ?? null, role: data.role };
+        applyRoleUi();
+      }
+    } catch {
+      // Static host or offline fallback
+    }
+  }
+
+  void loadCurrentUser();
+  refreshList();
+  void refreshPosseConfig();
+</script>
+
+<style>
+  .gh-direct-panel { margin-bottom: 16px; padding: 12px 16px; border: 1px solid var(--panel-border, #e4e6c3); border-radius: 10px; background: var(--panel-bg, #fff); }
+  .gh-direct-panel summary { cursor: pointer; font-weight: 600; }
+  .gh-direct-note { margin: 8px 0 10px; font-size: 0.85rem; color: var(--muted, #6e6653); line-height: 1.45; }
+  .gh-direct-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .gh-direct-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; }
+  .pub-admin-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+  .pub-breadcrumb { margin: 0 0 6px; font-size: 0.85rem; color: var(--muted, #6e6653); }
+  .pub-admin-title { margin: 0; }
+  .pub-admin-subtitle { margin: 4px 0 0; color: var(--muted, #6e6653); }
+  .pub-banner { padding: 12px 16px; border-radius: 10px; border: 1px solid var(--panel-border, #e4e6c3); margin-bottom: 16px; background: var(--panel-bg, #fff); }
+  .pub-banner-error { border-color: #c1121f; color: #9e2a2b; }
+  .pub-workspace { display: grid; grid-template-columns: 280px 1fr; gap: 20px; align-items: start; }
+  @media (max-width: 820px) { .pub-workspace { grid-template-columns: 1fr; } }
+  .pub-sidebar { border: 1px solid var(--panel-border, #e4e6c3); border-radius: 12px; padding: 14px; background: var(--panel-bg, #fff); }
+  .pub-sidebar-head h2 { margin: 0 0 10px; font-size: 1rem; }
+  .pub-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+  .pub-list-btn { width: 100%; text-align: left; padding: 10px; border: 1px solid var(--panel-border, #e4e6c3); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; display: grid; gap: 4px; }
+  .pub-list-btn-active { border-color: var(--accent, #5a6b24); }
+  .pub-list-title { font-weight: 600; font-size: 0.92rem; }
+  .pub-list-meta { font-size: 0.78rem; color: var(--muted, #6e6653); }
+  .pub-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-weight: 600; border: 1px solid var(--panel-border, #e4e6c3); }
+  .pub-badge-published { background: #e8f5e9; color: #1b4332; border-color: #a3c9a8; }
+  .pub-badge-scheduled { background: #fef3c7; color: #78350f; border-color: #f59e0b; }
+  .pub-badge-draft { background: transparent; color: var(--muted, #6e6653); }
+  .pub-schedule-box { border: 1px solid var(--panel-border, #e4e6c3); border-radius: 8px; padding: 10px 12px; display: grid; gap: 6px; }
+  .pub-schedule-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+  .pub-schedule-field { flex: 1 1 220px; }
+  .pub-editor-pane { border: 1px solid var(--panel-border, #e4e6c3); border-radius: 12px; padding: 18px; background: var(--panel-bg, #fff); }
+  .pub-form { display: grid; gap: 14px; }
+  .pub-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .pub-row-3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; }
+  @media (max-width: 720px) { .pub-row-2, .pub-row-3 { grid-template-columns: 1fr; } }
+  .pub-field { display: grid; gap: 5px; font-size: 0.85rem; }
+  .pub-field input, .pub-field select, .pub-field textarea { width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--panel-border, #e4e6c3); background: var(--bg, #fff); color: var(--text, #261c15); font-family: inherit; font-size: 0.92rem; }
+  .pub-field textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.5; }
+  .pub-image-box { border: 1px dashed var(--panel-border, #e4e6c3); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; }
+  .pub-image-box-label { font-size: 0.82rem; font-weight: 600; }
+  .pub-image-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pub-tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--panel-border, #e4e6c3); padding-bottom: 8px; }
+  .pub-tab { padding: 6px 14px; border-radius: 999px; border: 1px solid var(--panel-border, #e4e6c3); background: transparent; color: inherit; cursor: pointer; font-weight: 600; }
+  .pub-tab-active { background: var(--accent, #c5d86d); color: var(--ve-btn-fg, #261c15); }
+  .pub-preview { min-height: 220px; padding: 14px; border: 1px solid var(--panel-border, #e4e6c3); border-radius: 8px; line-height: 1.65; }
+  .pub-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .pub-btn { min-height: 44px; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--panel-border, #e4e6c3); background: var(--panel-bg, #fff); color: inherit; cursor: pointer; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; }
+  .pub-btn-primary { background: var(--accent, #c5d86d); color: var(--ve-btn-fg, #261c15); }
+  .pub-btn-danger { border-color: #c1121f; color: #9e2a2b; }
+  .pub-muted { margin: 0; font-size: 0.85rem; color: var(--muted, #6e6653); }
+  .pub-feedback { margin: 0; font-size: 0.88rem; min-height: 1.2em; }
+  .pub-feedback[data-kind="error"] { color: #9e2a2b; }
+  .pub-feedback[data-kind="ok"] { color: #386641; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+</style>

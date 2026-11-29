@@ -11,11 +11,23 @@ const posts = defineCollection({
     title: z.string(),
     description: z.string().optional(),
     pubDate: z.date(),
+    publishAt: z.coerce.date().optional(),
     draft: z.boolean().default(false),
     private: z.boolean().default(false),
     flairs: z.array(z.string()).optional(),
     flair: z.string().optional(),
     tags: z.array(z.string()).optional(),
+    repostOf: z
+      .object({
+        kind: z.enum(["repost", "quote", "reply", "reaction"]),
+        url: z.string().url(),
+        title: z.string().optional(),
+        author: z.string().optional(),
+        origin: z.string().optional(),
+        excerpt: z.string().optional(),
+        did: z.string().optional(),
+      })
+      .optional(),
   }),
 });
 
