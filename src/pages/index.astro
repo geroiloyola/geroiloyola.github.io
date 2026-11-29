@@ -4,9 +4,10 @@
 // vive en components/HomePage.astro.
 import HomePage from "../components/HomePage.astro";
 import { loadHomeLayout } from "../lib/content-pages";
+import { SITE_LANG } from "../lib/site-lang";
 import { getSiteProfileConfig } from "../lib/site-profile.mjs";
 
 const profile = getSiteProfileConfig(process.env);
 const home = loadHomeLayout(profile.id, "en");
 ---
-<HomePage layout={home} locale="en" canonPath={profile.features.esRoutes ? "/" : undefined} />
+<HomePage layout={home} locale={SITE_LANG} canonPath={profile.features.esRoutes ? "/" : undefined} />

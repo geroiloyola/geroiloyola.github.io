@@ -3,5 +3,21 @@
   "headerPrimaryAction": "theme",
   "exploreSearchEnabled": true,
   "exploreSearchPlaceholderName": "geroiloyola",
-  "navLinks": []
+  "ecosystemTheme": "geroi-editorial",
+  "navLinks": [
+    { "label": "Explore", "href": "/explore/" },
+    { "label": "Publications", "href": "/publications/" },
+    { "label": "Projects", "href": "/pages/projects/" },
+    { "label": "Contributions", "href": "/pages/contributions/" },
+    { "label": "Guides", "href": "/pages/guides/" },
+    { "label": "Profile", "href": "/pages/profile/" }
+  ],
+  "navLinksEn": [
+    { "label": "Explore", "href": "/explore/" },
+    { "label": "Publications", "href": "/publications/" },
+    { "label": "Projects", "href": "/pages/en-projects/" },
+    { "label": "Contributions", "href": "/pages/en-contributions/" },
+    { "label": "Guides", "href": "/pages/en-guides/" },
+    { "label": "Profile", "href": "/pages/en-profile/" }
+  ]
 }
