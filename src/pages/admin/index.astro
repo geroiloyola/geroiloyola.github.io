@@ -68,6 +68,7 @@ const riskIdMapJson = JSON.stringify(riskById);
       <h1 class="ai-page-title">Panel de administración</h1>
       <p class="ai-page-subtitle">Accesos directos a las herramientas de administración del sitio.</p>
     </div>
+    <span id="admin-role-badge" class="ai-role-badge" hidden></span>
     <AdminLogoutButton />
   </div>
 
@@ -144,6 +145,16 @@ const riskIdMapJson = JSON.stringify(riskById);
       <a class="ai-nav-card" href="/admin/security">
         <span class="ai-nav-card-title">Seguridad y Gatekeeper</span>
         <span class="ai-nav-card-desc">Contraseña, 2FA (TOTP), verificación por correo y estado de solo lectura del Gatekeeper de Local Trust Protocol.</span>
+      </a>
+
+      <a class="ai-nav-card" href="/admin/users" data-admin-only="true">
+        <span class="ai-nav-card-title">Usuarios y roles (solo Admin)</span>
+        <span class="ai-nav-card-desc">Alta de cuentas, asignación de roles (<code>viewer</code>, <code>author</code>, <code>editor</code>, <code>admin</code>) y revocación de sesiones.</span>
+      </a>
+
+      <a class="ai-nav-card" href="/admin/updates" data-admin-only="true">
+        <span class="ai-nav-card-title">Actualizaciones (solo Admin)</span>
+        <span class="ai-nav-card-desc">Comprueba la versión del núcleo Portaless, rutas protegidas y actualiza vía PR o terminal.</span>
       </a>
 
       <a class="ai-nav-card" href="/admin/agents">
@@ -325,6 +336,25 @@ const riskIdMapJson = JSON.stringify(riskById);
     if (!siteId) return;
     window.location.href = `/admin/site-trust/${encodeURIComponent(siteId)}/self`;
   });
+
+  const roleBadge = document.getElementById("admin-role-badge");
+  if (roleBadge) {
+    fetch("/admin/api/me", { credentials: "same-origin" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.role) {
+          const labels: Record<string, string> = {
+            admin: "Rol: Admin",
+            editor: "Rol: Editor",
+            author: "Rol: Autor",
+            viewer: "Rol: Lector",
+          };
+          roleBadge.textContent = labels[data.role] || `Rol: ${data.role}`;
+          roleBadge.hidden = false;
+        }
+      })
+      .catch(() => {});
+  }
 </script>
 
 <script>

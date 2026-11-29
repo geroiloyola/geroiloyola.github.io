@@ -1,0 +1,73 @@
+// Public read-only JSON endpoint: GET /publications.json
+// Lists only `status = 'published'` publications from the node database,
+// optionally enriched with synced POSSE syndication mirrors.
+// Returns 200 OK with { source: "node", publications: [] } when empty or unconfigured.
+
+import { withSecurityHeaders } from "./_shared/security-headers.js";
+import { isPublicationLive } from "./_shared/publications.js";
+import { createPublicationsStore } from "./_shared/publications-store.js";
+import { createPosseSyndicationStore } from "./_shared/posse-store.js";
+
+export async function onRequestGet(context) {
+  const { env } = context;
+  let publications = [];
+
+  const store = await createPublicationsStore(env);
+  let posseStore = null;
+  if (store) {
+    try {
+      const rows = (await store.listPublished()).filter((p) => isPublicationLive(p));
+      try {
+        posseStore = await createPosseSyndicationStore(env);
+      } catch {
+        posseStore = null;
+      }
+      publications = await Promise.all(
+        rows.map(async (p) => {
+          let syndications = [];
+          if (posseStore) {
+            try {
+              const mirrors = await posseStore.listBySlug(p.slug);
+              syndications = mirrors
+                .filter((m) => m.status === "synced" && m.remoteUrl)
+                .map((m) => ({
+                  provider: m.provider,
+                  remoteUri: m.remoteUri,
+                  remoteUrl: m.remoteUrl,
+                }));
+            } catch {
+              syndications = [];
+            }
+          }
+          return {
+            slug: p.slug,
+            title: p.title,
+            description: p.description,
+            flairs: p.flairs,
+            lang: p.lang,
+            pubDate: p.pubDate,
+            updatedAt: p.updatedAt,
+            href: `/blog/${p.slug}/`,
+            ...(p.repostOf ? { repostOf: p.repostOf } : {}),
+            ...(syndications.length > 0 ? { syndications } : {}),
+          };
+        })
+      );
+    } catch {
+      publications = [];
+    } finally {
+      store.db?.close?.();
+      posseStore?.db?.close?.();
+    }
+  }
+
+  return withSecurityHeaders(
+    new Response(JSON.stringify({ source: "node", publications }), {
+      status: 200,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "public, max-age=60",
+      },
+    })
+  );
+}

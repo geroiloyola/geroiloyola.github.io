@@ -10,7 +10,7 @@
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { getCollection } from "astro:content";
 import { isPubliclyPublishable } from "@portaless/deploy-engine/draft-filter";
-import { ecosystemPageTheme, ecosystemPageThemeModes } from "../lib/ecosystem-theme";
+import { ecosystemPageTheme } from "../lib/ecosystem-theme";
 import { contentPageHref } from "../lib/routes";
 import { publishedPosts } from "../lib/llms-txt";
 import { getRepostLabel } from "../lib/publications";
@@ -22,8 +22,8 @@ const { locale } = Astro.props;
 
 const COPY = {
   en: {
-    title: "Explore — Geroi Loyola",
-    description: "Browse by category the pages and publications of Geroi Loyola.",
+    title: "Explore — Portaless",
+    description: "Browse by category the sites, profiles, publications and documentation made with Portaless.",
     heading: "Explore",
     intro: "Everything this site publishes, grouped by category so you find it fast — you or an AI agent. The classification is automatic, from each page's content.",
     orderBy: "Order by",
@@ -41,7 +41,7 @@ const COPY = {
       history: "Ordered by longitudinal stability and witness recurrence from verified node signals.",
     },
     chips: { documentation: "Documentation", demoPages: "Demo Pages", demoShops: "Demo Shops", demoProfiles: "Demo Profiles", pages: "Pages", shops: "Shops", profiles: "Profiles", publications: "Publications" },
-    starterDescription: "Browse the pages and publications of Geroi Loyola.",
+    starterDescription: "Browse the pages and posts published by this Portaless site.",
     starterIntro: "Everything this site publishes, grouped automatically by content type.",
     docsHeading: "Documentation",
     docs: [
@@ -69,8 +69,8 @@ const COPY = {
     dateLocale: "en-US",
   },
   es: {
-    title: "Explore — Geroi Loyola",
-    description: "Explora por categoría las páginas y publicaciones de Geroi Loyola.",
+    title: "Explore — Portaless",
+    description: "Descubrí por categoría los sitios, perfiles, publicaciones y documentación hechos con Portaless.",
     heading: "Explore",
     intro: "Todo lo que este sitio publica, agrupado por categoría para que lo encuentres rápido — vos o un agente de IA. La clasificación es automática (por el contenido de cada página).",
     orderBy: "Order by",
@@ -124,7 +124,6 @@ const profile = getSiteProfileConfig(process.env);
 const c = COPY[locale];
 const base = import.meta.env.BASE_URL;
 const pageTheme = ecosystemPageTheme();
-const pageThemeModes = ecosystemPageThemeModes();
 const homeLayout = loadHomeLayout(profile.id, locale === "es" && profile.features.esRoutes ? "es" : "en");
 
 const pages = loadContentPages(profile.id)
@@ -243,7 +242,7 @@ const scopeItems: Array<{ value: string; label: string }> = [
 ];
 ---
 
-<BaseLayout title={c.title} description={exploreDescription} pageTheme={pageTheme} pageThemeModes={pageThemeModes} lang={locale} alternatePath={profile.features.esRoutes ? "/explore/" : undefined}>
+<BaseLayout title={c.title} description={exploreDescription} pageTheme={pageTheme} lang={locale} alternatePath={profile.features.esRoutes ? "/explore/" : undefined}>
   <h1>{c.heading}</h1>
   <p class="explore-intro">{exploreIntro}</p>
 
