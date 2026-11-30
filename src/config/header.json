@@ -1,5 +1,7 @@
 {
   "siteTitle": "Geroi Loyola",
+  "siteHandle": "geroiloyola",
+  "siteSummary": "Hub personal editorial y mini-wiki de Geroi Loyola: proyectos open source (Portaless, Verared, Gerarion, Tokenless), publicaciones técnicas y guías prácticas.",
   "headerPrimaryAction": "theme",
   "exploreSearchEnabled": true,
   "exploreSearchPlaceholderName": "geroiloyola",
