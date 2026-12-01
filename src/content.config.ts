@@ -28,6 +28,27 @@ const posts = defineCollection({
         did: z.string().optional(),
       })
       .optional(),
+    // v21: provenance declarada (que llave firmo cada cambio). Opcional para
+    // que los posts existentes sin el campo sigan validos (GitHub Pages).
+    provenance: z
+      .object({
+        type: z.enum(["manual", "auto", "revisada", "organizacion", "comunidad"]),
+        dids: z.array(z.string()).default([]),
+        agentName: z.string().optional(),
+        reviewedBy: z.string().optional(),
+        head: z.string().optional(),
+      })
+      .optional(),
+    // v22: certificacion comunitaria (eje ortogonal). Opcional: en sitios
+    // estaticos puros (GitHub Pages) se lee de aqui; con nodo (functions/)
+    // se calcula en vivo desde la DB y esto solo es metadata de respaldo.
+    certification: z
+      .object({
+        certified: z.boolean().default(false),
+        scoreOutOf10: z.number().min(0).max(10).optional(),
+        distinctIssuers: z.number().int().min(0).default(0),
+      })
+      .optional(),
   }),
 });
 

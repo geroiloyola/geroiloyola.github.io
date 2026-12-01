@@ -7,6 +7,7 @@ import { withSecurityHeaders } from "./_shared/security-headers.js";
 import { isPublicationLive } from "./_shared/publications.js";
 import { createPublicationsStore } from "./_shared/publications-store.js";
 import { createPosseSyndicationStore } from "./_shared/posse-store.js";
+import { computeCertificationSummaryForTarget } from "./_shared/certification-runtime.js";
 
 export async function onRequestGet(context) {
   const { env } = context;
@@ -49,7 +50,24 @@ export async function onRequestGet(context) {
             updatedAt: p.updatedAt,
             href: `/blog/${p.slug}/`,
             ...(p.repostOf ? { repostOf: p.repostOf } : {}),
+            // v21: resumen de provenance declarada (author_id jamas se expone).
+            provenance: {
+              status: p.provenance ?? "manual",
+              ...(p.lastActorDid ? { lastActorDid: p.lastActorDid } : {}),
+              ...(p.lastActorType ? { lastActorType: p.lastActorType } : {}),
+              ...(p.provenanceHead ? { head: p.provenanceHead } : {}),
+            },
             ...(syndications.length > 0 ? { syndications } : {}),
+            // v22: resumen de certificacion comunitaria (eje ortogonal a
+            // provenance; author_id jamas se expone).
+            ...(await (async () => {
+              try {
+                const cert = await computeCertificationSummaryForTarget(env, "publication", p.slug);
+                return cert ? { certification: cert } : {};
+              } catch {
+                return {};
+              }
+            })()),
           };
         })
       );

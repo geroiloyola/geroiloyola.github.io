@@ -4,6 +4,17 @@
 // Web Crypto only (crypto.subtle + atob): runs on Node 24 and Cloudflare
 // Workers without any Node-only import, so scripts/*.mjs can consume it
 // directly with plain `node` (no TS loader).
+//
+// CERO DEPENDENCIAS (regla estricta): este modulo solo puede importar
+// node:* o rutas relativas puras. scripts/sign-release-manifest.mjs y
+// scripts/upgrade-core.mjs corren en CI SIN `npm ci`
+// (.github/workflows/sign-release-manifest.yml), y un import bare de un
+// paquete workspace rompe con ERR_MODULE_NOT_FOUND. El gemelo intencional
+// vive en packages/trust-storage-adapters/src/ed25519-signing-core.mjs
+// (Node-L0, para consumidores L4 via subpath exports del paquete): la
+// arquitectura impide que se importen entre si (Node-L0 no puede importar
+// L5 y L5 no puede hacer deep-import de packages/*/src), asi que hay que
+// mantenerlos sincronizados a mano.
 
 export const OFFICIAL_PLUGIN_SIGNING_DIDS = [
   "did:key:z6MkrYPryAQgcdExSwCquabDzHjfKunpeLpZT9rgjD8Uo8WC", // gitleaks:allow
