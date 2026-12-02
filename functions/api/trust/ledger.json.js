@@ -17,6 +17,8 @@
 import { withSecurityHeaders } from "../../_shared/security-headers.js";
 import { sha256Hex } from "../../../src/lib/ed25519-signing-core.mjs";
 import { emitActivity } from "@portaless/dashboard/activity";
+import { readNodeTrust } from "../../_shared/node-certificates.js";
+import { readProvenancePolicy } from "../../_shared/provenance-policy.js";
 import {
   readTrustLedger,
   parseBearerToken,
@@ -59,6 +61,7 @@ export async function onRequestGet(context) {
     offset: Number.isFinite(offset) ? offset : undefined,
     bearerTokenHash,
     paymentHeader,
+    paymentContext: { method: request.method, url: request.url },
   });
   try {
     store?.db?.close?.();
@@ -108,5 +111,10 @@ export async function onRequestGet(context) {
     );
   }
 
-  return json(payload, 200, { "cache-control": "public, max-age=60" });
+// Paid/token-authorized responses must never be shared with unauthenticated clients.
+  return json(
+    { ...payload, nodeTrust: await readNodeTrust(env), provenancePolicy: await readProvenancePolicy(env) },
+    200,
+    { "cache-control": access.via === "open" ? "public, max-age=60" : "private, no-store" }
+  );
 }

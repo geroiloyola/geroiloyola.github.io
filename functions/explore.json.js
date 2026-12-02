@@ -10,6 +10,8 @@ import { ROUTES } from "../src/lib/routes.ts";
 import { computeExploreRanking, normalizeExploreKey } from "./_shared/explore-ranking.js";
 import { computeCertification, certificationSummary, targetSubVariants } from "@portaless/trust-storage-adapters/certification-core";
 import { withSecurityHeaders } from "./_shared/security-headers.js";
+import { readProvenancePolicy, readPublicationProvenance } from "./_shared/provenance-policy.js";
+import { readNodeTrust } from "./_shared/node-certificates.js";
 
 const MAX_SIGNAL_ROWS = 2000;
 const MAX_VOTE_ROWS = 5000;
@@ -45,7 +47,8 @@ function collectExcludedKeys(pageRows, pubRows = [], nowMs = Date.now()) {
       layout = null;
     }
     const slug = row.slug.trim();
-    if (!layout || !isPubliclyPublishable({ ...layout, slug: layout.slug || slug })) {
+    if (!layout || layout.private === true || !isPubliclyPublishable({ ...layout, slug: layout.slug || slug }) || (layout.publishAt && (!Number.isFinite(Date.parse(layout.publishAt)) || Date.parse(layout.publishAt) > nowMs))) {
+      for (const variant of targetSubVariants("page", slug)) excluded.add(normalizeExploreKey(variant));
       excluded.add(`/${ROUTES.PAGES}/${slug}/`);
       excluded.add(`/${ROUTES.PAGES_LEGACY}/${slug}/`);
       excluded.add(`/${slug}/`);
@@ -54,6 +57,7 @@ function collectExcludedKeys(pageRows, pubRows = [], nowMs = Date.now()) {
   for (const pub of pubRows) {
     if (!pub || typeof pub.slug !== "string" || !pub.slug.trim()) continue;
     if (!isPublicationLive({ status: pub.status, publishAt: pub.publish_at }, now)) {
+      for (const variant of targetSubVariants("publication", pub.slug.trim())) excluded.add(normalizeExploreKey(variant));
       excluded.add(`/blog/${pub.slug.trim()}/`);
     }
   }
@@ -72,7 +76,7 @@ export async function buildExploreRankingPayload(env = {}, nowMs = Date.now()) {
   let certAttRows = [];
 
   if (env?.DB) {
-    [attestations, observations, contentVotes, pageRows, pubRows, fedRows, repRows, actorRows, certAttRows] = await Promise.all([
+    [attestations, observations, contentVotes, pageRows, pubRows, repRows, actorRows, fedRows, certAttRows] = await Promise.all([
       queryD1(
         env.DB,
         "SELECT iss, site_id, sub, category, val, iat, received_at FROM community_attestations ORDER BY iat DESC LIMIT ?",
@@ -91,13 +95,13 @@ export async function buildExploreRankingPayload(env = {}, nowMs = Date.now()) {
       queryD1(env.DB, "SELECT slug, layout_json FROM pages LIMIT ?", [MAX_PAGE_ROWS]),
       queryD1(env.DB, "SELECT slug, status, publish_at, provenance, provenance_head, last_actor_type FROM publications LIMIT ?", [MAX_PAGE_ROWS]),
       queryD1(env.DB, "SELECT did, reputation_weight FROM voter_reputation LIMIT ?", [5000]),
-      queryD1(env.DB, "SELECT did, type, display_name FROM actors LIMIT ?", [2000]),
+      queryD1(env.DB, "SELECT did, type, display_name, verification FROM actors LIMIT ?", [2000]),
       queryD1(
         env.DB,
         "SELECT i.id, i.peer_origin, i.peer_did, i.slug, i.url, i.title, i.description, i.flairs_json, i.published_at, i.verified_at, p.display_name AS peer_name FROM federated_items i JOIN federated_peers p ON p.id = i.peer_id WHERE p.status = 'active' ORDER BY i.published_at DESC LIMIT 50",
         []
       ),
-      queryD1(env.DB, "SELECT iss, sub, category, val, iat FROM community_attestations WHERE category = 'content_accuracy' ORDER BY iat DESC LIMIT ?", [MAX_SIGNAL_ROWS]),
+      queryD1(env.DB, "SELECT iss, jti, sub, category, val, iat FROM community_attestations WHERE category = 'content_accuracy' ORDER BY iat DESC, jti DESC, iss ASC LIMIT ?", [MAX_SIGNAL_ROWS]),
     ]);
   } else if (env?.PORTALESS_SQLITE_PATH) {
     let db = null;
@@ -121,13 +125,13 @@ export async function buildExploreRankingPayload(env = {}, nowMs = Date.now()) {
       pageRows = querySqlite(db, "SELECT slug, layout_json FROM pages LIMIT ?", [MAX_PAGE_ROWS]);
       pubRows = querySqlite(db, "SELECT slug, status, publish_at, provenance, provenance_head, last_actor_type FROM publications LIMIT ?", [MAX_PAGE_ROWS]);
       repRows = querySqlite(db, "SELECT did, reputation_weight FROM voter_reputation LIMIT ?", [5000]);
-      actorRows = querySqlite(db, "SELECT did, type, display_name FROM actors LIMIT ?", [2000]);
+      actorRows = querySqlite(db, "SELECT did, type, display_name, verification FROM actors LIMIT ?", [2000]);
       fedRows = querySqlite(
         db,
         "SELECT i.id, i.peer_origin, i.peer_did, i.slug, i.url, i.title, i.description, i.flairs_json, i.published_at, i.verified_at, p.display_name AS peer_name FROM federated_items i JOIN federated_peers p ON p.id = i.peer_id WHERE p.status = 'active' ORDER BY i.published_at DESC LIMIT 50",
         []
       );
-      certAttRows = querySqlite(db, "SELECT iss, sub, category, val, iat FROM community_attestations WHERE category = 'content_accuracy' ORDER BY iat DESC LIMIT ?", [MAX_SIGNAL_ROWS]);
+      certAttRows = querySqlite(db, "SELECT iss, jti, sub, category, val, iat FROM community_attestations WHERE category = 'content_accuracy' ORDER BY iat DESC, jti DESC, iss ASC LIMIT ?", [MAX_SIGNAL_ROWS]);
     } catch {
       attestations = [];
       observations = [];
@@ -153,8 +157,17 @@ export async function buildExploreRankingPayload(env = {}, nowMs = Date.now()) {
   const weights = {};
   for (const r of repRows) if (r?.did) weights[r.did] = Number(r.reputation_weight ?? 0.1);
   const actorMap = {};
-  for (const a of actorRows) if (a?.did) actorMap[a.did] = { type: a.type, displayName: a.display_name };
+  for (const a of actorRows) if (a?.did) actorMap[a.did] = { type: a.type, displayName: a.display_name, verification: a.verification };
   const provenanceByKey = {};
+  const nodeTrust = await readNodeTrust(env, nowMs);
+  const nodeTrustByKey = {};
+  for (const page of pageRows) {
+    if (!page?.slug) continue;
+    for (const variant of targetSubVariants("page", page.slug)) {
+      const key = normalizeExploreKey(variant);
+      if (key && !excludedKeys.has(key)) nodeTrustByKey[key] = nodeTrust;
+    }
+  }
   const certifications = {};
   let certBudget = 50;
   for (const pub of pubRows) {
@@ -163,7 +176,8 @@ export async function buildExploreRankingPayload(env = {}, nowMs = Date.now()) {
     const keys = variants.map((v) => normalizeExploreKey(v)).filter(Boolean);
     if (keys.length === 0) continue;
     for (const key of keys) {
-      provenanceByKey[key] = { status: pub.provenance ?? "manual", head: pub.provenance_head ?? null };
+      nodeTrustByKey[key] = nodeTrust;
+      provenanceByKey[key] = { ...(await readPublicationProvenance(env, pub.slug) ?? {}), status: pub.provenance ?? "manual", head: pub.provenance_head ?? null };
     }
     if (certBudget > 0) {
       certBudget -= 1;
@@ -183,6 +197,7 @@ export async function buildExploreRankingPayload(env = {}, nowMs = Date.now()) {
     reputations: repRows,
     certifications,
     provenanceByKey,
+    nodeTrustByKey,
   });
 
   const federatedItems = fedRows.map((row) => {
@@ -210,6 +225,8 @@ export async function buildExploreRankingPayload(env = {}, nowMs = Date.now()) {
 
   return {
     ...ranking,
+    provenancePolicy: await readProvenancePolicy(env),
+    nodeTrust,
     federatedItems,
   };
 }
