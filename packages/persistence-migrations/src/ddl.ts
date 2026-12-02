@@ -53,3 +53,202 @@ export const RESOLUTION_BUDGET_CONFIG_DDL =
   "CREATE TABLE IF NOT EXISTS resolution_budget_config (" +
   "id INTEGER PRIMARY KEY CHECK (id = 1), config_json TEXT NOT NULL, " +
   "revision INTEGER NOT NULL CHECK (revision > 0), updated_at TEXT NOT NULL, updated_by TEXT NOT NULL)";
+
+export const PUBLICATIONS_TABLE_DDL =
+  "CREATE TABLE IF NOT EXISTS publications (" +
+  "slug TEXT PRIMARY KEY, " +
+  "title TEXT NOT NULL, " +
+  "description TEXT NOT NULL DEFAULT '', " +
+  "body TEXT NOT NULL DEFAULT '', " +
+  "flairs_json TEXT NOT NULL DEFAULT '[]', " +
+  "status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published')), " +
+  "lang TEXT NOT NULL DEFAULT 'es', " +
+  "pub_date TEXT NOT NULL, " +
+  "publish_at TEXT, " +
+  "author_id TEXT, " +
+  "repost_of_json TEXT, " +
+  "provenance TEXT NOT NULL DEFAULT 'manual' CHECK (provenance IN ('manual', 'auto', 'revisada', 'organizacion', 'comunidad')), " +
+  "last_actor_did TEXT, " +
+  "last_actor_type TEXT CHECK (last_actor_type IN ('human', 'agent', 'org', 'community')), " +
+  "provenance_head TEXT, " +
+  "updated_at TEXT NOT NULL, " +
+  "updated_by TEXT)";
+
+export const PUBLICATIONS_STATUS_INDEX_DDL =
+  "CREATE INDEX IF NOT EXISTS idx_publications_status_pubdate ON publications(status, pub_date DESC)";
+
+/** v21: actores que firman eventos de provenance. Espeja schema-additions/provenance.sql. */
+export const ACTORS_TABLE_DDL =
+  "CREATE TABLE IF NOT EXISTS actors (" +
+  "did TEXT PRIMARY KEY, " +
+  "type TEXT NOT NULL CHECK (type IN ('human', 'agent', 'org', 'community')), " +
+  "display_name TEXT NOT NULL, " +
+  "verification TEXT, " +
+  "members_json TEXT, " +
+  "created_at TEXT NOT NULL, " +
+  "updated_at TEXT NOT NULL)";
+
+/** v21: cadena de eventos de provenance firmada (append-only via triggers). */
+export const PROVENANCE_EVENTS_TABLE_DDL =
+  "CREATE TABLE IF NOT EXISTS provenance_events (" +
+  "event_id TEXT PRIMARY KEY, " +
+  "target_type TEXT NOT NULL CHECK (target_type IN ('publication', 'page', 'vote', 'webmention')), " +
+  "target_key TEXT NOT NULL, " +
+  "actor_did TEXT NOT NULL, " +
+  "actor_type TEXT NOT NULL CHECK (actor_type IN ('human', 'agent', 'org', 'community')), " +
+  "action TEXT NOT NULL CHECK (action IN ('create', 'edit', 'approve', 'publish', 'vote')), " +
+  "prev_hash TEXT, " +
+  "event_hash TEXT NOT NULL, " +
+  "signature TEXT NOT NULL, " +
+  "metadata_json TEXT, " +
+  "created_at TEXT NOT NULL)";
+
+export const PROVENANCE_EVENTS_TARGET_INDEX_DDL =
+  "CREATE INDEX IF NOT EXISTS idx_provenance_events_target ON provenance_events(target_type, target_key, created_at)";
+
+export const PROVENANCE_EVENTS_HASH_INDEX_DDL =
+  "CREATE INDEX IF NOT EXISTS idx_provenance_events_hash ON provenance_events(event_hash)";
+
+export const PROVENANCE_EVENTS_NO_UPDATE_DDL =
+  "CREATE TRIGGER IF NOT EXISTS provenance_events_no_update BEFORE UPDATE ON provenance_events BEGIN SELECT RAISE(ABORT, 'provenance events are append-only'); END";
+
+export const PROVENANCE_EVENTS_NO_DELETE_DDL =
+  "CREATE TRIGGER IF NOT EXISTS provenance_events_no_delete BEFORE DELETE ON provenance_events BEGIN SELECT RAISE(ABORT, 'provenance events are append-only'); END";
+
+/** v22: reputacion anti-Sybil (F4) persistida. Espeja schema-additions/voter-reputation.sql. */
+export const VOTER_REPUTATION_TABLE_DDL =
+  "CREATE TABLE IF NOT EXISTS voter_reputation (" +
+  "did TEXT PRIMARY KEY, " +
+  "actor_type TEXT NOT NULL DEFAULT 'human' CHECK (actor_type IN ('human', 'agent', 'org', 'community')), " +
+  "conduct_score REAL NOT NULL DEFAULT 0, " +
+  "witness_count INTEGER NOT NULL DEFAULT 0, " +
+  "verified_group INTEGER NOT NULL DEFAULT 0, " +
+  "reputation_weight REAL NOT NULL DEFAULT 0.1 CHECK (reputation_weight BETWEEN 0.05 AND 1.0), " +
+  "computed_at TEXT NOT NULL)";
+
+export const VOTER_REPUTATION_WEIGHT_INDEX_DDL =
+  "CREATE INDEX IF NOT EXISTS idx_voter_reputation_weight ON voter_reputation(reputation_weight DESC)";
+
+export const POSSE_SYNDICATIONS_TABLE_DDL =
+  "CREATE TABLE IF NOT EXISTS posse_syndications (" +
+  "id TEXT PRIMARY KEY, " +
+  "slug TEXT NOT NULL, " +
+  "provider TEXT NOT NULL CHECK (provider IN ('atproto', 'mastodon')), " +
+  "remote_uri TEXT NOT NULL DEFAULT '', " +
+  "remote_url TEXT NOT NULL DEFAULT '', " +
+  "status TEXT NOT NULL CHECK (status IN ('synced', 'failed')), " +
+  "error_message TEXT, " +
+  "created_at TEXT NOT NULL, " +
+  "updated_at TEXT NOT NULL, " +
+  "UNIQUE (slug, provider))";
+
+export const POSSE_SYNDICATIONS_SLUG_INDEX_DDL =
+  "CREATE INDEX IF NOT EXISTS idx_posse_syndications_slug ON posse_syndications(slug)";
+
+export const CONTENT_VOTES_TABLE_DDL =
+  "CREATE TABLE IF NOT EXISTS content_votes (" +
+  "target_key TEXT NOT NULL, " +
+  "voter_did TEXT NOT NULL, " +
+  "vote INTEGER NOT NULL CHECK (vote IN (-1, 1)), " +
+  "jti TEXT NOT NULL UNIQUE, " +
+  "issued_at TEXT NOT NULL, " +
+  "signature TEXT NOT NULL, " +
+  "updated_at TEXT NOT NULL, " +
+  "PRIMARY KEY (target_key, voter_did))";
+
+export const CONTENT_VOTES_TARGET_INDEX_DDL =
+  "CREATE INDEX IF NOT EXISTS idx_content_votes_target_issued ON content_votes(target_key, issued_at DESC)";
+
+export const CONTENT_VOTE_JTIS_TABLE_DDL =
+  "CREATE TABLE IF NOT EXISTS content_vote_jtis (" +
+  "jti TEXT PRIMARY KEY, " +
+  "used_at TEXT NOT NULL)";
+
+export const NEWSLETTER_SUBSCRIBERS_TABLE_DDL =
+  "CREATE TABLE IF NOT EXISTS newsletter_subscribers (" +
+  "id TEXT PRIMARY KEY, " +
+  "email TEXT NOT NULL UNIQUE, " +
+  "status TEXT NOT NULL CHECK (status IN ('pending', 'confirmed', 'unsubscribed')), " +
+  "confirm_token_hash TEXT, " +
+  "unsubscribe_token_hash TEXT NOT NULL, " +
+  "created_at TEXT NOT NULL, " +
+  "confirmed_at TEXT, " +
+  "unsubscribed_at TEXT, " +
+  "updated_at TEXT NOT NULL)";
+
+export const NEWSLETTER_SUBSCRIBERS_STATUS_INDEX_DDL =
+  "CREATE INDEX IF NOT EXISTS idx_newsletter_subscribers_status ON newsletter_subscribers(status)";
+
+export const NEWSLETTER_SUBSCRIBERS_CONFIRM_INDEX_DDL =
+  "CREATE INDEX IF NOT EXISTS idx_newsletter_subscribers_confirm_hash ON newsletter_subscribers(confirm_token_hash)";
+
+export const NEWSLETTER_SUBSCRIBERS_UNSUB_INDEX_DDL =
+  "CREATE INDEX IF NOT EXISTS idx_newsletter_subscribers_unsub_hash ON newsletter_subscribers(unsubscribe_token_hash)";
+
+export const NEWSLETTER_DELIVERIES_TABLE_DDL =
+  "CREATE TABLE IF NOT EXISTS newsletter_deliveries (" +
+  "id TEXT PRIMARY KEY, " +
+  "slug TEXT NOT NULL, " +
+  "provider TEXT NOT NULL, " +
+  "subject TEXT NOT NULL, " +
+  "recipient_count INTEGER NOT NULL DEFAULT 0, " +
+  "sent_count INTEGER NOT NULL DEFAULT 0, " +
+  "failed_count INTEGER NOT NULL DEFAULT 0, " +
+  "sent_by TEXT NOT NULL, " +
+  "sent_at TEXT NOT NULL)";
+
+export const NEWSLETTER_DELIVERIES_SLUG_INDEX_DDL =
+  "CREATE INDEX IF NOT EXISTS idx_newsletter_deliveries_slug ON newsletter_deliveries(slug, sent_at DESC)";
+
+export const WEBMENTIONS_TABLE_DDL =
+  "CREATE TABLE IF NOT EXISTS webmentions (" +
+  "id TEXT PRIMARY KEY, " +
+  "source_url TEXT NOT NULL, " +
+  "target_url TEXT NOT NULL, " +
+  "target_key TEXT NOT NULL, " +
+  "mention_type TEXT NOT NULL CHECK (mention_type IN ('mention', 'reply', 'like', 'repost')), " +
+  "author_name TEXT, " +
+  "author_url TEXT, " +
+  "excerpt TEXT, " +
+  "status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'spam')) DEFAULT 'pending', " +
+  "verified_at TEXT NOT NULL, " +
+  "created_at TEXT NOT NULL, " +
+  "updated_at TEXT NOT NULL, " +
+  "UNIQUE (source_url, target_key))";
+
+export const WEBMENTIONS_TARGET_STATUS_INDEX_DDL =
+  "CREATE INDEX IF NOT EXISTS idx_webmentions_target_status ON webmentions(target_key, status)";
+
+export const FEDERATED_PEERS_TABLE_DDL =
+  "CREATE TABLE IF NOT EXISTS federated_peers (" +
+  "id TEXT PRIMARY KEY, " +
+  "origin TEXT NOT NULL UNIQUE, " +
+  "did TEXT NOT NULL, " +
+  "public_key_b64 TEXT NOT NULL, " +
+  "display_name TEXT, " +
+  "status TEXT NOT NULL CHECK (status IN ('active', 'paused')) DEFAULT 'active', " +
+  "last_synced_at TEXT, " +
+  "last_error TEXT, " +
+  "created_at TEXT NOT NULL, " +
+  "updated_at TEXT NOT NULL)";
+
+export const FEDERATED_ITEMS_TABLE_DDL =
+  "CREATE TABLE IF NOT EXISTS federated_items (" +
+  "id TEXT PRIMARY KEY, " +
+  "peer_id TEXT NOT NULL REFERENCES federated_peers(id) ON DELETE CASCADE, " +
+  "peer_origin TEXT NOT NULL, " +
+  "peer_did TEXT NOT NULL, " +
+  "slug TEXT NOT NULL, " +
+  "url TEXT NOT NULL, " +
+  "title TEXT NOT NULL, " +
+  "description TEXT NOT NULL, " +
+  "flairs_json TEXT NOT NULL, " +
+  "published_at TEXT NOT NULL, " +
+  "verified_at TEXT NOT NULL, " +
+  "UNIQUE (peer_id, slug))";
+
+export const FEDERATED_ITEMS_PUBLISHED_INDEX_DDL =
+  "CREATE INDEX IF NOT EXISTS idx_federated_items_published ON federated_items(published_at DESC)";
+
+
+

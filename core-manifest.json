@@ -1,9 +1,10 @@
 {
   "schema": "portaless-core-manifest/v1",
   "upstreamRepo": "geroiloyola/portaless",
-  "appliedVersion": "0.2.6",
+  "appliedVersion": "0.4.1",
   "corePaths": [
     "src/components/",
+    "src/content.config.ts",
     "src/layouts/",
     "src/lib/",
     "src/styles/",
@@ -22,6 +23,8 @@
     "public/portaless-shell.js",
     "public/portaless-theme-init.js",
     "functions/",
+    "packages/trust-storage-adapters/",
+    "packages/persistence-migrations/",
     "scripts/upgrade-core.mjs",
     "core-manifest.json"
   ],
