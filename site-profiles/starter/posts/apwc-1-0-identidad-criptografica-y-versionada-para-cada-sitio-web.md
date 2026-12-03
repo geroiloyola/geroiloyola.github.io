@@ -9,6 +9,7 @@ provenance:
   type: "manual"
   agentRuntime: "urn:apw:agent:gemini-google:neon:medium:editorial-assistant"
   display: true
+  dids: []
 apwc:
   code: "AW1116Mn4R12GHPBESGDk"
   subjectDid: "did:apw:geroiloyola.github.io:publications:apwc-1-0-identidad-criptografica-y-versionada-para-cada-sitio-web:v1"
