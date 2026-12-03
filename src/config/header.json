@@ -2,24 +2,61 @@
   "siteTitle": "Geroi Loyola",
   "siteHandle": "geroiloyola",
   "siteSummary": "Hub personal editorial y mini-wiki de Geroi Loyola: proyectos open source (Portaless, Verared, Gerarion, Tokenless), publicaciones técnicas y guías prácticas.",
-  "headerPrimaryAction": "theme",
+  "headerPrimaryAction": "share",
   "exploreSearchEnabled": true,
   "exploreSearchPlaceholderName": "geroiloyola",
+  "exploreShowNetwork": false,
   "ecosystemTheme": "geroi-editorial",
   "navLinks": [
-    { "label": "Explore", "href": "/explore/" },
-    { "label": "Publications", "href": "/publications/" },
-    { "label": "Projects", "href": "/pages/projects/" },
-    { "label": "Contributions", "href": "/pages/contributions/" },
-    { "label": "Guides", "href": "/pages/guides/" },
-    { "label": "Profile", "href": "/pages/profile/" }
+    {
+      "label": "Explore",
+      "href": "/explore/"
+    },
+    {
+      "label": "Publications",
+      "href": "/publications/"
+    },
+    {
+      "label": "Projects",
+      "href": "/pages/projects/"
+    },
+    {
+      "label": "Contributions",
+      "href": "/pages/contributions/"
+    },
+    {
+      "label": "Guides",
+      "href": "/pages/guides/"
+    },
+    {
+      "label": "Profile",
+      "href": "/pages/profile/"
+    }
   ],
   "navLinksEn": [
-    { "label": "Explore", "href": "/explore/" },
-    { "label": "Publications", "href": "/publications/" },
-    { "label": "Projects", "href": "/pages/en-projects/" },
-    { "label": "Contributions", "href": "/pages/en-contributions/" },
-    { "label": "Guides", "href": "/pages/en-guides/" },
-    { "label": "Profile", "href": "/pages/en-profile/" }
+    {
+      "label": "Explore",
+      "href": "/explore/"
+    },
+    {
+      "label": "Publications",
+      "href": "/publications/"
+    },
+    {
+      "label": "Projects",
+      "href": "/pages/en-projects/"
+    },
+    {
+      "label": "Contributions",
+      "href": "/pages/en-contributions/"
+    },
+    {
+      "label": "Guides",
+      "href": "/pages/en-guides/"
+    },
+    {
+      "label": "Profile",
+      "href": "/pages/en-profile/"
+    }
   ]
 }
