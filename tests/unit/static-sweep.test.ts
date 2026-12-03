@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { parseFrontmatterDocument } from "../../src/lib/admin/frontmatter";
 
 const root = resolve(__dirname, "../..");
 const BASE = "/portaless/";
@@ -139,8 +140,20 @@ beforeAll(() => {
       PATH: process.env.PATH,
       HOME: process.env.HOME,
       PORTALESS_BASE_PATH: BASE,
+      PORTALESS_OUT_DIR: OUT_DEMO,
+      PORTALESS_SITE_PROFILE: "demo",
+    },
+    stdio: "pipe",
+  });
+  demoPages = loadPages(distDemo);
+
+  execFileSync("npm", ["run", "build"], {
+    cwd: root,
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      PORTALESS_BASE_PATH: BASE,
       PORTALESS_OUT_DIR: OUT_STARTER,
-      PORTALESS_SITE_PROFILE: "starter",
     },
     stdio: "pipe",
   });
@@ -148,53 +161,202 @@ beforeAll(() => {
 }, 180_000);
 
 afterAll(() => {
+  rmSync(distDemo, { recursive: true, force: true });
   rmSync(distStarter, { recursive: true, force: true });
 });
 
-describe("barrido estatico del hub personal (geroiloyola.github.io)", () => {
-  it("el build starter emite las 9 paginas ES/EN, /publications/, los 2 posts, 0 enlaces rotos y 0 scripts/handlers inline", () => {
+describe("barrido del estatico con base /portaless/ (perfil demo)", () => {
+  it("el build demo produjo paginas completas y sin enlaces rotos", () => {
+    expect(demoPages.length).toBeGreaterThan(50);
+    assertCleanLinks(distDemo, demoPages);
+  });
+
+  it("el JSON-LD de las paginas de contenido lleva el base", () => {
+    const offenders: string[] = [];
+    const baseNoSlash = BASE.replace(/\/$/, "");
+    for (const page of demoPages) {
+      const m = page.html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+      if (!m) continue;
+      const ld = JSON.parse(m[1]);
+      const graph = (ld["@graph"] ?? []) as Array<Record<string, unknown>>;
+      for (const item of graph) {
+        for (const value of [item.url, item["@id"]].filter(Boolean) as string[]) {
+          if (!value.startsWith("https://")) continue;
+          const p = new URL(value).pathname;
+          if (p !== baseNoSlash && !p.startsWith(`${baseNoSlash}/`)) {
+            offenders.push(`${page.urlPath}: ${value}`);
+          }
+        }
+      }
+    }
+    expect([...new Set(offenders)], `JSON-LD sin base:\n${offenders.slice(0, 10).join("\n")}`).toEqual([]);
+  });
+
+  it("las tarjetas de Explore apuntan a /portaless/pages/<slug>/ (no a /pages//)", () => {
+    for (const p of ["/portaless/explore/", "/portaless/es/explore/"]) {
+      const page = demoPages.find((item) => item.urlPath === p);
+      expect(page, p).toBeTruthy();
+      const cards = hrefs(page!.html).filter((h) => h.includes("/pages/") || h.includes("/paginas"));
+      expect(cards.length, p).toBeGreaterThan(0);
+      for (const c of cards) {
+        expect(c, `${p} -> ${c}`).toMatch(/^\/portaless\/pages\/[a-z0-9-]+\/$/);
+      }
+    }
+  });
+});
+
+function listExpectedStarterPosts(nowMs = Date.now()): {
+  publishedSlugs: string[];
+  excludedSlugs: string[];
+} {
+  const postsDir = join(root, "site-profiles/starter/posts");
+  if (!existsSync(postsDir)) return { publishedSlugs: [], excludedSlugs: [] };
+
+  const publishedSlugs: string[] = [];
+  const excludedSlugs: string[] = [];
+  for (const file of walk(postsDir)) {
+    const name = relative(postsDir, file).split("\\").join("/");
+    const baseName = name.split("/").pop() ?? "";
+    if (baseName.startsWith("_") || !/\.(md|mdx)$/i.test(baseName)) continue;
+    const slug = name.replace(/\.(md|mdx)$/i, "").toLowerCase();
+    const { fields } = parseFrontmatterDocument(readFileSync(file, "utf8"));
+    const isDraft = fields.draft === true || fields.status === "draft";
+    const isPrivate = fields.private === true;
+    let isFutureScheduled = false;
+    if (fields.publishAt !== undefined && fields.publishAt !== null && String(fields.publishAt).trim() !== "") {
+      const ts = Date.parse(String(fields.publishAt));
+      isFutureScheduled = !Number.isFinite(ts) || ts > nowMs;
+    }
+    if (isDraft || isPrivate || isFutureScheduled) {
+      excludedSlugs.push(slug);
+    } else {
+      publishedSlugs.push(slug);
+    }
+  }
+  return {
+    publishedSlugs: publishedSlugs.sort(),
+    excludedSlugs: excludedSlugs.sort(),
+  };
+}
+
+function listExpectedStarterPages(nowMs = Date.now()): {
+  publishedSlugs: string[];
+  excludedSlugs: string[];
+} {
+  const pagesDir = join(root, "site-profiles/starter/pages");
+  if (!existsSync(pagesDir)) return { publishedSlugs: [], excludedSlugs: [] };
+
+  const publishedSlugs: string[] = [];
+  const excludedSlugs: string[] = [];
+  for (const entry of readdirSync(pagesDir)) {
+    if (entry.startsWith("_") || !entry.endsWith(".json")) continue;
+    const full = join(pagesDir, entry);
+    if (!statSync(full).isFile()) continue;
+    const fallbackSlug = entry.slice(0, -".json".length);
+    let data: Record<string, unknown> = {};
+    try {
+      data = JSON.parse(readFileSync(full, "utf8")) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const slug = typeof data.slug === "string" && data.slug.trim() ? data.slug.trim() : fallbackSlug;
+    const isDraftOrPrivate =
+      data.status === "draft" || data.status === "private" || data.private === true;
+    let isFutureScheduled = false;
+    if (typeof data.publishAt === "string" && data.publishAt.trim()) {
+      const ts = Date.parse(data.publishAt);
+      isFutureScheduled = !Number.isFinite(ts) || ts > nowMs;
+    }
+    if (isDraftOrPrivate || isFutureScheduled) {
+      excludedSlugs.push(slug);
+    } else {
+      publishedSlugs.push(slug);
+    }
+  }
+  return {
+    publishedSlugs: publishedSlugs.sort(),
+    excludedSlugs: excludedSlugs.sort(),
+  };
+}
+
+describe("barrido del estatico con base /portaless/ (perfil starter por defecto)", () => {
+  it("el build starter emite exactamente los posts y paginas publicados del perfil (fail-closed en borradores), 0 rutas demo y 0 scripts externos", () => {
+    const baseNoSlash = BASE.replace(/\/$/, "");
+    const nowMs = Date.now();
     expect(starterPages.length).toBeGreaterThan(20);
     assertCleanLinks(distStarter, starterPages);
 
-    const starterContentPages = starterPages
-      .filter((p) => p.urlPath.startsWith("/portaless/pages/"))
-      .map((p) => p.urlPath)
-      .sort();
-    expect(starterContentPages).toEqual([
-      "/portaless/pages/contributions/",
-      "/portaless/pages/en-contributions/",
-      "/portaless/pages/en-guides/",
-      "/portaless/pages/en-profile/",
-      "/portaless/pages/en-projects/",
-      "/portaless/pages/en/",
-      "/portaless/pages/guides/",
-      "/portaless/pages/profile/",
-      "/portaless/pages/projects/",
-    ]);
-
-    expect(starterPages.some((p) => p.urlPath === "/portaless/publications/")).toBe(true);
-
-    const starterBlogPosts = starterPages
-      .filter((p) => p.urlPath.startsWith("/portaless/blog/") && p.urlPath !== "/portaless/blog/")
-      .map((p) => p.urlPath)
-      .sort();
-    expect(starterBlogPosts).toEqual([
-      "/portaless/blog/csp-sin-unsafe-inline-agentes-ia/",
-      "/portaless/blog/decoupled-typescript-ecosystem-5-repos/",
-    ]);
-
-    for (const urlPath of ["/portaless/", "/portaless/pages/en/", "/portaless/pages/projects/", "/portaless/publications/"]) {
-      const page = starterPages.find((p) => p.urlPath === urlPath);
-      expect(page, urlPath).toBeTruthy();
-      expect(page!.html).not.toMatch(/<img[^>]+src="https?:\/\//i);
-      expect(page!.html).not.toMatch(/<script[^>]+src="https?:\/\//i);
+    for (const forbidden of ["docs", "es", "beta", "projections", "shop", "tienda", "proyecciones", "en", "avatars", "demo-assets"]) {
+      expect(existsSync(join(distStarter, forbidden)), `starter no debe emitir ${forbidden}`).toBe(false);
     }
 
+    // Paginas dinamicas bajo /pages/ derivadas de site-profiles/starter/pages/*.json
+    const { publishedSlugs: expectedPageSlugs, excludedSlugs: excludedPageSlugs } =
+      listExpectedStarterPages(nowMs);
+    const expectedPageUrls = expectedPageSlugs.map((slug) => `${baseNoSlash}/pages/${slug}/`);
+    const starterContentPages = starterPages
+      .filter((p) => p.urlPath.startsWith(`${baseNoSlash}/pages/`))
+      .map((p) => p.urlPath)
+      .sort();
+    expect(starterContentPages).toEqual(expectedPageUrls);
+    for (const draftSlug of excludedPageSlugs) {
+      expect(starterContentPages).not.toContain(`${baseNoSlash}/pages/${draftSlug}/`);
+    }
+
+    // Posts dinamicos bajo /blog/ derivados de site-profiles/starter/posts/*.{md,mdx}
+    const { publishedSlugs: expectedPostSlugs, excludedSlugs: excludedPostSlugs } =
+      listExpectedStarterPosts(nowMs);
+    const expectedPostUrls = expectedPostSlugs.map((slug) => `${baseNoSlash}/blog/${slug}/`);
+    const starterBlogPosts = starterPages
+      .filter((p) => p.urlPath.startsWith(`${baseNoSlash}/blog/`) && p.urlPath !== `${baseNoSlash}/blog/`)
+      .map((p) => p.urlPath)
+      .sort();
+    expect(starterBlogPosts).toEqual(expectedPostUrls);
+    for (const draftSlug of excludedPostSlugs) {
+      expect(starterBlogPosts).not.toContain(`${baseNoSlash}/blog/${draftSlug}/`);
+    }
+
+    // Home y paginas starter sin scripts externos (CSP A-07); starter-guide sin imagenes externas
+    for (const urlPath of [`${baseNoSlash}/`, ...expectedPageUrls]) {
+      const page = starterPages.find((p) => p.urlPath === urlPath);
+      expect(page, urlPath).toBeTruthy();
+      expect(page!.html).not.toMatch(/<script[^>]+src="https?:\/\//i);
+      if (urlPath === `${baseNoSlash}/` || urlPath === `${baseNoSlash}/pages/starter-guide/`) {
+        expect(page!.html).not.toMatch(/<img[^>]+src="https?:\/\//i);
+      }
+    }
+
+    // /explore/ en starter usa "Pages" (no "Demo Pages") y enlaza a las paginas publicadas
+    const explore = starterPages.find((p) => p.urlPath === `${baseNoSlash}/explore/`);
+    expect(explore).toBeTruthy();
+    for (const pageUrl of expectedPageUrls) {
+      expect(explore!.html).toContain(pageUrl);
+    }
+    expect(explore!.html).not.toContain("Demo Pages");
+
     const sitemap = readFileSync(join(distStarter, "sitemap.xml"), "utf8");
-    expect(sitemap).toContain("/portaless/blog/csp-sin-unsafe-inline-agentes-ia/");
-    expect(sitemap).toContain("/portaless/pages/projects/");
+    for (const postUrl of expectedPostUrls) {
+      expect(sitemap).toContain(postUrl);
+    }
+    for (const pageUrl of expectedPageUrls) {
+      expect(sitemap).toContain(pageUrl);
+    }
+    for (const draftSlug of excludedPostSlugs) {
+      expect(sitemap).not.toContain(`${baseNoSlash}/blog/${draftSlug}/`);
+    }
+    expect(sitemap).not.toContain("/docs/");
+    expect(sitemap).not.toContain("/es/");
+    expect(sitemap).not.toContain("/beta/");
+    expect(sitemap).not.toContain("/projections/");
+    expect(sitemap).not.toContain("/shop/");
 
     const llms = readFileSync(join(distStarter, "llms.txt"), "utf8");
-    expect(llms).toContain("/portaless/blog/csp-sin-unsafe-inline-agentes-ia.md");
+    for (const postSlug of expectedPostSlugs) {
+      expect(llms).toContain(`${baseNoSlash}/blog/${postSlug}.md`);
+    }
+    for (const draftSlug of excludedPostSlugs) {
+      expect(llms).not.toContain(`${baseNoSlash}/blog/${draftSlug}.md`);
+    }
+    expect(llms).not.toContain("/docs/");
   });
 });
