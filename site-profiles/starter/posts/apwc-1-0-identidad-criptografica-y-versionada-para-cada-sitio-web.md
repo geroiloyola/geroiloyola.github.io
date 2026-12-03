@@ -2,19 +2,20 @@
 title: "APWC 1.0 Identidad criptografica y versionada para cada sitio web"
 description: "Por qué la web actual olvida qué cambió en una página y cómo resolvemos técnicamente con APWC 1.0 en Portaless."
 pubDate: 2026-12-03
-draft: true
+draft: false
 flairs: ["portaless", "apwc", "arquitectura", "soberania"]
 lang: es
 provenance:
   type: "manual"
-  agentRuntime: "urn:apw:agent:gemini-google:neon:medium:editorial-assistant"
   display: true
   dids: []
 apwc:
-  code: "AW1116Mn4R12GHPBESGDk"
-  subjectDid: "did:apw:geroiloyola.github.io:publications:apwc-1-0-identidad-criptografica-y-versionada-para-cada-sitio-web:v1"
-  version: 1
-  contentHash: "sha256:c91d3d522fac8ed7c78879eb357a86035ae1e1e4a30c84a8a4e15d9cb7823cfd"
+  code: "AW1116Mnbz13GHPBESGDJ"
+  subjectDid: "did:apw:geroiloyola.github.io:publications:apwc-1-0-identidad-criptografica-y-versionada-para-cada-sitio-web:v2"
+  version: 2
+  contentHash: "sha256:10973d6bb85d683d46abbccec47900ce53f30a8d4f7272a3dded2cb037d316cb"
+  parentApwc: "AW1116Mn4R12GHPBESGDk"
+  previousHash: "sha256:c91d3d522fac8ed7c78879eb357a86035ae1e1e4a30c84a8a4e15d9cb7823cfd"
 ---
 
 Esta es la primera publicación de este sitio emitida con un código **APWC 1.0** (*Air Portaless Websites Code*). No es un adorno en el pie de página ni un número de serie interno: es el mecanismo con el que cada pieza de contenido en Portaless deja de ser una URL mutable sin memoria y pasa a tener una **identidad verificable por versión**.
