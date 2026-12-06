@@ -19,7 +19,7 @@
 // Modulo PURO (sin I/O, sin SQLite): lo importan el runner, el doctor y los
 // tests, y tambien `functions/` y `server/`.
 
-import { AP_FOLLOWERS_STATUS_INDEX_DDL, AP_FOLLOWERS_TABLE_DDL, AP_INBOX_ACTIVITIES_ACTOR_INDEX_DDL, AP_INBOX_ACTIVITIES_TABLE_DDL } from "./ddl";
+import { AP_FOLLOWERS_STATUS_INDEX_DDL, AP_FOLLOWERS_TABLE_DDL, AP_INBOX_ACTIVITIES_ACTOR_INDEX_DDL, AP_INBOX_ACTIVITIES_TABLE_DDL, DID_KEY_EVENTS_DID_INDEX_DDL, DID_KEY_EVENTS_TABLE_DDL, SLH_DSA_WITNESS_RECEIPTS_SEAL_INDEX_DDL, SLH_DSA_WITNESS_RECEIPTS_TABLE_DDL } from "./ddl";
 import { API_KEYS_PREFIX_INDEX_DDL, API_KEYS_TABLE_DDL, TOTP_BACKUP_CODES_TABLE_DDL, TOTP_BACKUP_CODES_USER_INDEX_DDL, WEBHOOKS_ENABLED_INDEX_DDL, WEBHOOKS_TABLE_DDL, WEBHOOK_DELIVERIES_TABLE_DDL, WEBHOOK_DELIVERIES_WEBHOOK_INDEX_DDL, ACTORS_TABLE_DDL, CONTENT_VOTES_TABLE_DDL, CONTENT_VOTES_TARGET_INDEX_DDL, CONTENT_VOTE_JTIS_TABLE_DDL, FEDERATED_ITEMS_PUBLISHED_INDEX_DDL, FEDERATED_ITEMS_TABLE_DDL, FEDERATED_PEERS_TABLE_DDL, MCP_AUDIT_APPEND_ONLY_DDL, MCP_AUDIT_INDEX_DDL, MCP_AUDIT_NO_DELETE_DDL, MCP_AUDIT_TABLE_DDL, NEWSLETTER_DELIVERIES_SLUG_INDEX_DDL, NEWSLETTER_DELIVERIES_TABLE_DDL, NEWSLETTER_SUBSCRIBERS_CONFIRM_INDEX_DDL, NEWSLETTER_SUBSCRIBERS_STATUS_INDEX_DDL, NEWSLETTER_SUBSCRIBERS_TABLE_DDL, NEWSLETTER_SUBSCRIBERS_UNSUB_INDEX_DDL, PLUGIN_EMAIL_QUOTA_DDL, POSSE_SYNDICATIONS_SLUG_INDEX_DDL, POSSE_SYNDICATIONS_TABLE_DDL, PROVENANCE_EVENTS_HASH_INDEX_DDL, PROVENANCE_EVENTS_NO_DELETE_DDL, PROVENANCE_EVENTS_NO_UPDATE_DDL, PROVENANCE_EVENTS_TABLE_DDL, PROVENANCE_EVENTS_TARGET_INDEX_DDL, PUBLIC_RATE_LIMITS_TABLE_DDL, PUBLIC_RATE_LIMITS_WINDOW_INDEX_DDL, SLH_DSA_TIMESTAMP_SEALS_TABLE_DDL, SLH_DSA_TIMESTAMP_SEALS_SUBJECT_INDEX_DDL, PUBLICATIONS_STATUS_INDEX_DDL, PUBLICATIONS_TABLE_DDL, PUBLICATION_RUNS_SNAPSHOT_INDEX_DDL, PUBLICATION_RUNS_STATUS_INDEX_DDL, PUBLICATION_RUNS_TABLE_DDL, RESOLUTION_BUDGET_CONFIG_DDL, VOTER_REPUTATION_TABLE_DDL, VOTER_REPUTATION_WEIGHT_INDEX_DDL, WEBMENTIONS_TABLE_DDL, WEBMENTIONS_TARGET_STATUS_INDEX_DDL } from "./ddl";
 
 export interface Migration {
@@ -229,7 +229,10 @@ export const MIGRATIONS: readonly Migration[] = [
     name: "content_votes",
     statements: [CONTENT_VOTES_TABLE_DDL, CONTENT_VOTES_TARGET_INDEX_DDL, CONTENT_VOTE_JTIS_TABLE_DDL],
     createsTables: {
-      content_votes: ["target_key", "voter_did", "vote", "jti", "issued_at", "signature", "updated_at", "hybrid_alg", "ml_dsa65_signature"],
+      // Las columnas PQC (hybrid_alg, ml_dsa65_signature) las agrega v24 por
+      // ALTER TABLE: declararlas aqui duplicaba el contrato y hacia que una
+      // base v15 "pareciera" tener columnas que su DDL no crea.
+      content_votes: ["target_key", "voter_did", "vote", "jti", "issued_at", "signature", "updated_at"],
       content_vote_jtis: ["jti", "used_at"],
     },
   },
@@ -386,6 +389,9 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: "actors", column: "verified_at", type: "TEXT" },
       { table: "actors", column: "verification_proof_json", type: "TEXT" },
     ],
+    // `actors` la crea v21: aqui solo se le agregan las 4 columnas de
+    // verificacion de grupos por ALTER TABLE (v0.13.0 quita la re-declaracion,
+    // que duplicaba el contrato con la misma tabla en dos versiones).
     createsTables: {
       voter_reputation: [
         "did",
@@ -396,28 +402,16 @@ export const MIGRATIONS: readonly Migration[] = [
         "reputation_weight",
         "computed_at",
       ],
-      actors: [
-        "did",
-        "type",
-        "display_name",
-        "verification",
-        "members_json",
-        "created_at",
-        "updated_at",
-        "org_handle",
-        "did_doc_url",
-        "verified_at",
-        "verification_proof_json",
-      ],
     },
   },
   {
     version: 23,
     name: "public_rate_limits",
     statements: [PUBLIC_RATE_LIMITS_TABLE_DDL, PUBLIC_RATE_LIMITS_WINDOW_INDEX_DDL],
+    // `slh_dsa_timestamp_seals` se declara solo en v24, que es la migracion
+    // que la crea: tenerla aqui atribuia la tabla a la version equivocada.
     createsTables: {
       public_rate_limits: ["bucket", "key_hash", "window_start", "count"],
-  slh_dsa_timestamp_seals: ["seal_id", "subject_did", "content_hash", "gus_timestamp", "utc_timestamp", "version", "alg", "key_id", "signature", "created_at"],
     },
   },
   {
@@ -548,6 +542,48 @@ export const MIGRATIONS: readonly Migration[] = [
       ],
     },
   },
+  {
+    // v0.14.0 Fase R3: Key Event Log de did:apw (inception/rotation/
+    // revocation encadenados) y recibos de witnessing de sellos SLH-DSA.
+    version: 27,
+    name: "did_key_events",
+    statements: [
+      DID_KEY_EVENTS_TABLE_DDL,
+      DID_KEY_EVENTS_DID_INDEX_DDL,
+      SLH_DSA_WITNESS_RECEIPTS_TABLE_DDL,
+      SLH_DSA_WITNESS_RECEIPTS_SEAL_INDEX_DDL,
+    ],
+    createsTables: {
+      did_key_events: [
+        "seq",
+        "did",
+        "event_type",
+        "event_hash",
+        "prev_event_hash",
+        "ed25519_public_key",
+        "ml_dsa65_public_key",
+        "next_key_commitment",
+        "reason",
+        "signature_json",
+        "occurred_at",
+      ],
+      slh_dsa_witness_receipts: [
+        "id",
+        "seal_hash",
+        "gus_timestamp",
+        "witness_id",
+        "witness_alg",
+        "log_url",
+        "tree_size",
+        "leaf_index",
+        "root_hash",
+        "inclusion_proof_json",
+        "checkpoint_signature",
+        "ml_dsa65_signature",
+        "witnessed_at",
+      ],
+    },
+  },
 ];
 
 /**
@@ -613,6 +649,9 @@ export const REQUIRED_SCHEMA_COLUMNS: Readonly<Record<string, readonly string[]>
   totp_backup_codes: ["id", "user_id", "code_hash", "used_at", "created_at"],
   ap_followers: ["actor_uri", "inbox_uri", "shared_inbox_uri", "follow_activity_id", "status", "created_at", "updated_at"],
   ap_inbox_activities: ["activity_id", "actor_uri", "activity_type", "object_id", "payload_json", "received_at", "deleted_at"],
+  // v0.14.0 (v27): Key Event Log de did:apw y recibos de witnessing SLH-DSA.
+  did_key_events: ["seq", "did", "event_type", "event_hash", "prev_event_hash", "signature_json", "occurred_at"],
+  slh_dsa_witness_receipts: ["id", "seal_hash", "gus_timestamp", "witness_id", "witness_alg", "log_url", "tree_size", "leaf_index", "root_hash", "inclusion_proof_json", "checkpoint_signature", "ml_dsa65_signature", "witnessed_at"],
 };
 
 export const BASELINE_REQUIRED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
