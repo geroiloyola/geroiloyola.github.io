@@ -52,7 +52,7 @@ import {
   validateApwc,
 } from "../src/lib/apwc.ts";
 import { IERS_C_2026_1_TABLE, unixSecondsToTcjSeconds } from "../src/lib/gus-time.ts";
-import { formatGusTimestamp } from "../src/lib/lineage-summary.ts";
+import { formatGusTimestamp, formatGusTimestampV1Utc } from "../src/lib/lineage-summary.ts";
 import { validateReleaseManifestShape, verifyReleaseManifestSignature } from "../src/lib/core-upgrade-core.mjs";
 // Public package entrypoint (never a deep packages/*/src/ import: the
 // architecture boundary check treats those as Export-Ready violations).
@@ -75,7 +75,7 @@ import {
   parseSignatureInputList,
   sealGusTimestamp,
   signEd25519Only,
-  signHybrid,
+  signHybridV1,
   validateManifestAssertions,
   verifyDidKeyLog,
   verifyHybrid,
@@ -86,9 +86,9 @@ import {
 
 export const SUITE_ID = "apw-apwc-1.0";
 export const SUITE_ID_V2 = "apw-apwc-2.0";
-// Version propia de la suite, independiente de la version del Core: v1.2.0
-// anade los niveles de conformidad L0..L3 (metadato, cero vectores nuevos).
-export const SUITE_VERSION = "1.2.0";
+// Version propia de la suite, promovida a 2.0.0 en el corte de Fase 3
+// (conserva los 71 vectores historicos v1 en solo lectura + la suite v2 L0..L3).
+export const SUITE_VERSION = "2.0.0";
 
 export const CONFORMANCE_AREAS = Object.freeze([
   { id: "apwc-1.0", title: "APWC 1.0 codes" },
@@ -227,7 +227,7 @@ export async function evaluateStaticVector(vector) {
     case "apwc.canonicalJson":
       return canonicalJsonStable(input.value);
     case "gus.format":
-      return formatGusTimestamp(input.utc);
+      return formatGusTimestampV1Utc(input.utc);
     case "gus.valid":
       return isValidGusTimestamp(input.gt);
     case "did.keylog.verify": {
@@ -355,6 +355,35 @@ export async function evaluateStaticVectorV2(vector) {
         matched,
       };
     }
+    case "gus.tcj.rejectUtcLabeledTcj": {
+      const actualGt = formatGusTimestamp(input.utc);
+      // H-B (v2.0.0): ademas del rechazo de la etiqueta UTC disfrazada, se
+      // aserta la MAGNITUD exacta del desfase post-2017: TCJ real - instante
+      // civil UTC = 8400 (offset) + 37 (TAI-UTC) = 8437 s.
+      const { dayIndexFromGregorian, instantFromParts } = await import("@verared/gerarion-time");
+      const date = new Date(input.utc);
+      const utcInstant = instantFromParts(
+        dayIndexFromGregorian(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate()),
+        date.getUTCHours(),
+        date.getUTCMinutes(),
+        date.getUTCSeconds(),
+        0
+      );
+      const tcjSeconds = unixSecondsToTcjSeconds(Math.floor(date.getTime() / 1000), {
+        nanos: 0,
+        strict: true,
+      });
+      const deltaSeconds = tcjSeconds === null ? null : Number(tcjSeconds - utcInstant);
+      // Si la magnitud del desfase no es exactamente 8437 s post-2017, el
+      // propio evaluador falla (no solo el rechazo de la etiqueta).
+      if (deltaSeconds !== 8437) {
+        return { valid: false, reason: "TCJ_DELTA_MISMATCH", actualGt, deltaSeconds };
+      }
+      const matchesLabel = typeof actualGt === "string" && actualGt === input.claimedGt;
+      return matchesLabel
+        ? { valid: true, actualGt, deltaSeconds }
+        : { valid: false, reason: "TCJ_UTC_OFFSET_MISMATCH", actualGt };
+    }
     case "hybrid.v2.verify": {
       const result = await verifyHybrid({
         domain: input.domain,
@@ -405,7 +434,7 @@ export async function evaluateStaticVectorV2(vector) {
     }
     case "c2pa.v2.roundtrip": {
       const manifest = await buildC2paManifest(
-        { version: input.version ?? "1.9.0", record: input.record, pqc: input.pqc },
+        { version: input.version ?? "2.0.0", record: input.record, pqc: input.pqc },
         { profile: C2PA_PROFILE_V2 }
       );
       const encoded = encodeJumbfManifest(manifest);
@@ -631,7 +660,7 @@ async function buildFixture() {
   });
 
   const hybridPayload = "apw conformance payload";
-  const hybridEnvelope = await signHybrid({
+  const hybridEnvelope = await signHybridV1({
     domain: "apw-did",
     payload: hybridPayload,
     ed25519PrivateKeyJwk: hybrid.ed25519.privateKeyJwk,
@@ -806,7 +835,7 @@ function gusVectors() {
       title: "every published golden UTC instant maps to its frozen gt-* timestamp",
       run: () => {
         for (const vector of GUS_GOLDEN_VECTORS) {
-          assertEqual(formatGusTimestamp(vector.utc), vector.gt, `gt for ${vector.utc}`);
+          assertEqual(formatGusTimestampV1Utc(vector.utc), vector.gt, `gt for ${vector.utc}`);
         }
         return `${GUS_GOLDEN_VECTORS.length}/${GUS_GOLDEN_VECTORS.length} golden vectors reproduced`;
       },
@@ -836,7 +865,7 @@ function gusVectors() {
             0
           );
           const oracle = `gt-${canonicalOf(partsFromInstant(instant, 0))}`;
-          assertEqual(formatGusTimestamp(vector.utc), oracle, `oracle parity for ${vector.utc}`);
+          assertEqual(formatGusTimestampV1Utc(vector.utc), oracle, `oracle parity for ${vector.utc}`);
         }
         return `${GUS_GOLDEN_VECTORS.length}/${GUS_GOLDEN_VECTORS.length} instants match the oracle`;
       },
@@ -847,7 +876,7 @@ function gusVectors() {
       title: "the canonical gt-* string carries year/era, date, weekday, time, cycle and TCJ+0",
       run: () => {
         for (const vector of GUS_GOLDEN_VECTORS) {
-          const gt = formatGusTimestamp(vector.utc);
+          const gt = formatGusTimestampV1Utc(vector.utc);
           assert(GUS_CANONICAL_RE.test(gt), `gt-* is not canonical: ${gt}`);
         }
         return "all golden gt-* strings match the canonical grammar";
@@ -858,14 +887,14 @@ function gusVectors() {
       kind: "positive",
       title: "the 2024 leap day is a distinct GUS day from 2024-02-28",
       run: () => {
-        const leapDay = formatGusTimestamp("2024-02-29T12:00:00.000Z");
-        const dayBefore = formatGusTimestamp("2024-02-28T12:00:00.000Z");
-        const dayAfter = formatGusTimestamp("2024-03-01T12:00:00.000Z");
+        const leapDay = formatGusTimestampV1Utc("2024-02-29T12:00:00.000Z");
+        const dayBefore = formatGusTimestampV1Utc("2024-02-28T12:00:00.000Z");
+        const dayAfter = formatGusTimestampV1Utc("2024-03-01T12:00:00.000Z");
         assert(leapDay !== dayBefore, "2024-02-29 must not collapse into 2024-02-28");
         assert(leapDay !== dayAfter, "2024-02-29 must not collapse into 2024-03-01");
         assertEqual(leapDay, "gt-2028DY-12-23-M-12:00:00-SC-TCJ+0", "leap day gt-*");
-        const nonLeapFeb29 = formatGusTimestamp("2023-02-29T12:00:00.000Z");
-        assertEqual(nonLeapFeb29, formatGusTimestamp("2023-03-01T12:00:00.000Z"), "2023-02-29 normalises to 2023-03-01");
+        const nonLeapFeb29 = formatGusTimestampV1Utc("2023-02-29T12:00:00.000Z");
+        assertEqual(nonLeapFeb29, formatGusTimestampV1Utc("2023-03-01T12:00:00.000Z"), "2023-02-29 normalises to 2023-03-01");
         return `leap=${leapDay}`;
       },
     },
@@ -874,8 +903,8 @@ function gusVectors() {
       kind: "positive",
       title: "the SC/LC solar cycle flips exactly at 06:00:00 UTC",
       run: () => {
-        const before = formatGusTimestamp("2026-03-19T05:59:59.000Z");
-        const at = formatGusTimestamp("2026-03-19T06:00:00.000Z");
+        const before = formatGusTimestampV1Utc("2026-03-19T05:59:59.000Z");
+        const at = formatGusTimestampV1Utc("2026-03-19T06:00:00.000Z");
         assert(before.endsWith("-LC-TCJ+0"), `05:59:59 must be LC, got ${before}`);
         assert(at.endsWith("-SC-TCJ+0"), `06:00:00 must be SC, got ${at}`);
         assertEqual(before, "gt-2031DY-01-03-M-05:59:59-LC-TCJ+0", "SC/LC boundary (before)");
@@ -888,9 +917,9 @@ function gusVectors() {
       kind: "negative",
       title: "unparsable instants return null instead of a fabricated timestamp",
       run: () => {
-        assertEqual(formatGusTimestamp("not-a-date"), null, "gt for garbage input");
-        assertEqual(formatGusTimestamp(""), null, "gt for empty input");
-        assertEqual(formatGusTimestamp(null), null, "gt for null input");
+        assertEqual(formatGusTimestampV1Utc("not-a-date"), null, "gt for garbage input");
+        assertEqual(formatGusTimestampV1Utc(""), null, "gt for empty input");
+        assertEqual(formatGusTimestampV1Utc(null), null, "gt for null input");
         return "null for unparsable input";
       },
     },
@@ -1130,7 +1159,7 @@ function hybridVectorVectors(ctx) {
     {
       id: "hybrid.envelope.shape",
       kind: "positive",
-      title: "signHybrid emits the ed25519+ml-dsa-65 envelope with both halves",
+      title: "signHybridV1 emits the v1 ed25519+ml-dsa-65 envelope with both halves (fixture histórico)",
       run: () => {
         const envelope = ctx.hybridEnvelope;
         assertEqual(envelope.alg, PQC_HYBRID_ALG, "alg");
