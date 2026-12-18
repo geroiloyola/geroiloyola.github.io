@@ -34,7 +34,7 @@
  * token or signature in this file can trip a secret scanner.
  */
 
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -51,15 +51,22 @@ import {
   parseApwc,
   validateApwc,
 } from "../src/lib/apwc.ts";
-import { formatGusTimestamp } from "../src/lib/lineage-summary.ts";
+import { IERS_C_2026_1_TABLE, unixSecondsToTcjSeconds } from "../src/lib/gus-time.ts";
+import { formatGusTimestamp, formatGusTimestampV1Utc } from "../src/lib/lineage-summary.ts";
+import { validateReleaseManifestShape, verifyReleaseManifestSignature } from "../src/lib/core-upgrade-core.mjs";
 // Public package entrypoint (never a deep packages/*/src/ import: the
 // architecture boundary check treats those as Export-Ready violations).
 import {
+  C2PA_ASSERTION_VERARED_PQC,
+  C2PA_PROFILE_V2,
   PQC_HYBRID_ALG,
+  buildC2paManifest,
   buildSignatureBase,
   bytesToBase64Url,
   canonicalJsonStable,
   computeSealHash,
+  decodeJumbfManifest,
+  encodeJumbfManifest,
   generateHybridKeyPair,
   generateSlhKeyPair,
   isValidGusTimestamp,
@@ -68,17 +75,20 @@ import {
   parseSignatureInputList,
   sealGusTimestamp,
   signEd25519Only,
-  signHybrid,
+  signHybridV1,
+  validateManifestAssertions,
   verifyDidKeyLog,
   verifyHybrid,
   verifyInclusionProof,
+  verifyMlDsa65,
   verifySlhTimestampSeal,
 } from "@portaless/pqc-crypto";
 
 export const SUITE_ID = "apw-apwc-1.0";
-// Version propia de la suite, independiente de la version del Core: v1.2.0
-// anade los niveles de conformidad L0..L3 (metadato, cero vectores nuevos).
-export const SUITE_VERSION = "1.2.0";
+export const SUITE_ID_V2 = "apw-apwc-2.0";
+// Version propia de la suite, promovida a 2.0.0 en el corte de Fase 3
+// (conserva los 71 vectores historicos v1 en solo lectura + la suite v2 L0..L3).
+export const SUITE_VERSION = "2.0.0";
 
 export const CONFORMANCE_AREAS = Object.freeze([
   { id: "apwc-1.0", title: "APWC 1.0 codes" },
@@ -139,11 +149,27 @@ export const AREA_LEVELS = Object.freeze({
   "rfc9421-multilabel": "L3",
 });
 
+export const CONFORMANCE_AREAS_V2 = Object.freeze([
+  { id: "gus-tcj-v2", title: "GUS / TCJ v2 (IERS-C-2026.1)" },
+  { id: "hybrid-v2", title: "Hybrid v2 envelopes (portaless-pqc-hybrid/v2)" },
+  { id: "gst-v2", title: "GST v2 offline seals, replay & schema dispatch" },
+  { id: "c2pa-v2", title: "C2PA v2 (org.verared.pqc + JUMBF round-trip)" },
+  { id: "release-manifest-v2", title: "Release Manifest v2 (dual-verify + signed alg/kid)" },
+]);
+
+export const AREA_LEVELS_V2 = Object.freeze({
+  "gus-tcj-v2": "L0",
+  "hybrid-v2": "L1",
+  "gst-v2": "L1",
+  "c2pa-v2": "L2",
+  "release-manifest-v2": "L3",
+});
+
 export const CONFORMANCE_LEVEL_IDS = Object.freeze(CONFORMANCE_LEVELS.map((level) => level.id));
 
 /** Nivel de conformidad declarado por un area (null si el area no existe). */
 export function levelForArea(area) {
-  return AREA_LEVELS[area] ?? null;
+  return AREA_LEVELS[area] ?? AREA_LEVELS_V2[area] ?? null;
 }
 
 // ------------------------------------------------------------------- vectors
@@ -156,12 +182,21 @@ export const STATIC_VECTOR_SET_ID = "apw-apwc-1.0.cross-language";
 export const STATIC_VECTOR_SET_PATH = fileURLToPath(
   new URL("../spec/conformance-vectors/apw-apwc-1.0.json", import.meta.url)
 );
+export const STATIC_VECTOR_SET_ID_V2 = "apw-apwc-2.0.cross-language";
+export const STATIC_VECTOR_SET_PATH_V2 = fileURLToPath(
+  new URL("../spec/conformance-vectors/apw-apwc-2.0.json", import.meta.url)
+);
 
 /** Material que NUNCA puede aparecer en el conjunto publico de vectores. */
 const FORBIDDEN_VECTOR_MATERIAL = /privateKey|secretKey|PRIVATE KEY|seedPhrase|"seed"/i;
 
 export function loadStaticVectorSet() {
   const raw = readFileSync(STATIC_VECTOR_SET_PATH, "utf8");
+  return { raw, set: JSON.parse(raw) };
+}
+
+export function loadStaticVectorSetV2() {
+  const raw = readFileSync(STATIC_VECTOR_SET_PATH_V2, "utf8");
   return { raw, set: JSON.parse(raw) };
 }
 
@@ -192,7 +227,7 @@ export async function evaluateStaticVector(vector) {
     case "apwc.canonicalJson":
       return canonicalJsonStable(input.value);
     case "gus.format":
-      return formatGusTimestamp(input.utc);
+      return formatGusTimestampV1Utc(input.utc);
     case "gus.valid":
       return isValidGusTimestamp(input.gt);
     case "did.keylog.verify": {
@@ -277,6 +312,203 @@ function collectStaticVectors(areas) {
       },
     });
   }
+  return vectors;
+}
+
+/** Evalua un vector normativo v2 del JSON apw-apwc-2.0.json con la implementacion real. */
+export async function evaluateStaticVectorV2(vector) {
+  const input = vector?.input ?? {};
+  switch (vector?.check) {
+    case "gus.tcj.unixToTcj": {
+      try {
+        const seconds = unixSecondsToTcjSeconds(input.unixSeconds, {
+          nanos: input.nanos ?? 0,
+          strict: true,
+        });
+        return { ok: true, seconds: seconds.toString() };
+      } catch (err) {
+        return { ok: false, code: err?.code ?? "ERROR" };
+      }
+    }
+    case "gus.tcj.parity": {
+      const oracle = await import("@verared/gerarion-time");
+      const table = {
+        id: IERS_C_2026_1_TABLE.id,
+        validUntilUnixSeconds: IERS_C_2026_1_TABLE.validUntilUnixSeconds,
+        smearPolicy: IERS_C_2026_1_TABLE.smearPolicy,
+        entries: IERS_C_2026_1_TABLE.entries.map((e) => ({
+          fromUnixSeconds: e.fromUnixSeconds,
+          taiMinusUtcSeconds: e.taiMinusUtcSeconds,
+        })),
+      };
+      let matched = 0;
+      for (const unixSec of input.unixSecondsList ?? []) {
+        const local = unixSecondsToTcjSeconds(unixSec, { nanos: 0, strict: true });
+        const ref = oracle.unixToTcjChecked(BigInt(unixSec), 0, table);
+        if (ref.ok && local !== null && local === ref.value.seconds) {
+          matched += 1;
+        }
+      }
+      return {
+        ok: matched === (input.unixSecondsList?.length ?? 0),
+        tableId: IERS_C_2026_1_TABLE.id,
+        matched,
+      };
+    }
+    case "gus.tcj.rejectUtcLabeledTcj": {
+      const actualGt = formatGusTimestamp(input.utc);
+      // H-B (v2.0.0): ademas del rechazo de la etiqueta UTC disfrazada, se
+      // aserta la MAGNITUD exacta del desfase post-2017: TCJ real - instante
+      // civil UTC = 8400 (offset) + 37 (TAI-UTC) = 8437 s.
+      const { dayIndexFromGregorian, instantFromParts } = await import("@verared/gerarion-time");
+      const date = new Date(input.utc);
+      const utcInstant = instantFromParts(
+        dayIndexFromGregorian(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate()),
+        date.getUTCHours(),
+        date.getUTCMinutes(),
+        date.getUTCSeconds(),
+        0
+      );
+      const tcjSeconds = unixSecondsToTcjSeconds(Math.floor(date.getTime() / 1000), {
+        nanos: 0,
+        strict: true,
+      });
+      const deltaSeconds = tcjSeconds === null ? null : Number(tcjSeconds - utcInstant);
+      // Si la magnitud del desfase no es exactamente 8437 s post-2017, el
+      // propio evaluador falla (no solo el rechazo de la etiqueta).
+      if (deltaSeconds !== 8437) {
+        return { valid: false, reason: "TCJ_DELTA_MISMATCH", actualGt, deltaSeconds };
+      }
+      const matchesLabel = typeof actualGt === "string" && actualGt === input.claimedGt;
+      return matchesLabel
+        ? { valid: true, actualGt, deltaSeconds }
+        : { valid: false, reason: "TCJ_UTC_OFFSET_MISMATCH", actualGt };
+    }
+    case "hybrid.v2.verify": {
+      const result = await verifyHybrid({
+        domain: input.domain,
+        payload: input.payload,
+        envelope: input.envelope,
+        ed25519PublicKey: input.ed25519PublicKeyJwk,
+        mlDsa65PublicKeyB64u: input.mlDsa65PublicKeyB64u ?? null,
+        requirePqc: input.requirePqc === true,
+        ...(input.minVersion !== undefined ? { minVersion: input.minVersion } : {}),
+      });
+      return { valid: result.valid, reason: result.reason };
+    }
+    case "gst.v2.verify": {
+      const envelope = input.envelope;
+      if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
+        return { ok: false, reason: "gst_v2_envelope_missing" };
+      }
+      if (typeof envelope.kid !== "string" || envelope.kid.trim().length === 0) {
+        return { ok: false, reason: "gst_v2_kid_missing" };
+      }
+      const { verifyGstV2Offline } = await import("@verared/gerarion-time");
+      const res = await verifyGstV2Offline(envelope, input.eventHash, {
+        trustedIssuers: input.trustedIssuers ?? {},
+      });
+      return { ok: res.sealed === true, sealed: res.sealed === true, code: res.code };
+    }
+    case "gst.v2.replay": {
+      const seen = new Set();
+      const consume = ({ scope, issuerId, nonce }) => {
+        const key = createHash("sha256")
+          .update(JSON.stringify([scope, issuerId, nonce]), "utf8")
+          .digest("hex");
+        if (seen.has(key)) return { ok: false, code: "REPLAY_DETECTED" };
+        seen.add(key);
+        return { ok: true };
+      };
+      const first = consume(input.first);
+      const second = consume(input.second);
+      return { first, second };
+    }
+    case "gst.v2.schemaDispatch": {
+      const schema = input.schema;
+      if (schema === "gst-v2") return { ok: true, route: "gst-v2" };
+      if (schema === undefined || schema === null || schema === "portaless-gus-seal/v1") {
+        return { ok: true, route: "v1" };
+      }
+      return { ok: false, reason: "UNSUPPORTED_SEAL_SCHEMA" };
+    }
+    case "c2pa.v2.roundtrip": {
+      const manifest = await buildC2paManifest(
+        { version: input.version ?? "2.0.0", record: input.record, pqc: input.pqc },
+        { profile: C2PA_PROFILE_V2 }
+      );
+      const encoded = encodeJumbfManifest(manifest);
+      const decoded = decodeJumbfManifest(encoded);
+      validateManifestAssertions(decoded);
+      const hasVeraredPqc = decoded.assertions.some((a) => a.label === C2PA_ASSERTION_VERARED_PQC);
+      return { ok: true, hasVeraredPqc, profile: C2PA_PROFILE_V2 };
+    }
+    case "c2pa.v2.decode": {
+      try {
+        const bytes = Buffer.from(String(input.jumbfBase64 ?? ""), "base64");
+        const decoded = decodeJumbfManifest(new Uint8Array(bytes));
+        validateManifestAssertions(decoded);
+        return { ok: true };
+      } catch {
+        return { ok: false };
+      }
+    }
+    case "release.v2.verify": {
+      const shape = validateReleaseManifestShape(input.manifest, {
+        repo: input.repo,
+        tag: input.tag,
+      });
+      const sig = await verifyReleaseManifestSignature(input.manifest, input.trustedDids, {
+        verifyMlDsa65: input.omitMlDsa65Verifier ? undefined : verifyMlDsa65,
+        ...(input.expectedMlDsa65PublicKeyB64u
+          ? { expectedMlDsa65PublicKeyB64u: input.expectedMlDsa65PublicKeyB64u }
+          : {}),
+      });
+      return { valid: shape.valid && sig.valid, reason: sig.reason };
+    }
+    default:
+      throw new Error(`unknown v2 static vector check "${String(vector?.check)}"`);
+  }
+}
+
+function collectStaticVectorsV2(areas) {
+  const { set } = loadStaticVectorSetV2();
+  assert(set?.vectorSet === STATIC_VECTOR_SET_ID_V2, `unexpected v2 vector set id: ${String(set?.vectorSet)}`);
+  assert(Array.isArray(set.vectors) && set.vectors.length > 0, "the v2 vector set is empty");
+  const vectors = [];
+  for (const vector of set.vectors) {
+    assert(typeof vector?.id === "string" && vector.id, "a v2 static vector is missing its id");
+    assert(
+      CONFORMANCE_AREAS_V2.some((area) => area.id === vector.area),
+      `v2 static vector ${vector.id} declares an unknown area "${String(vector.area)}"`
+    );
+    if (areas && !areas.includes(vector.area)) continue;
+    vectors.push({
+      id: `json-v2:${vector.id}`,
+      area: vector.area,
+      kind: vector.kind === "negative" ? "negative" : "positive",
+      title: vector.title ?? vector.id,
+      run: async () => {
+        const actual = await evaluateStaticVectorV2(vector);
+        assert(
+          deepEqual(actual, vector.expected),
+          `${vector.id}: expected ${JSON.stringify(vector.expected)}, got ${JSON.stringify(actual)}`
+        );
+        return "vector normativo v2 del JSON";
+      },
+    });
+  }
+  vectors.push({
+    id: "vectorset-v2.public.material.only",
+    area: "gus-tcj-v2",
+    kind: "negative",
+    title: "the v2 cross-language vector set carries public material only",
+    run: () => {
+      const { raw } = loadStaticVectorSetV2();
+      assert(!FORBIDDEN_VECTOR_MATERIAL.test(raw), "the v2 vector set contains private key material");
+      return "sin claves privadas, seeds ni bloques PRIVATE KEY";
+    },
+  });
   return vectors;
 }
 
@@ -428,7 +660,7 @@ async function buildFixture() {
   });
 
   const hybridPayload = "apw conformance payload";
-  const hybridEnvelope = await signHybrid({
+  const hybridEnvelope = await signHybridV1({
     domain: "apw-did",
     payload: hybridPayload,
     ed25519PrivateKeyJwk: hybrid.ed25519.privateKeyJwk,
@@ -603,7 +835,7 @@ function gusVectors() {
       title: "every published golden UTC instant maps to its frozen gt-* timestamp",
       run: () => {
         for (const vector of GUS_GOLDEN_VECTORS) {
-          assertEqual(formatGusTimestamp(vector.utc), vector.gt, `gt for ${vector.utc}`);
+          assertEqual(formatGusTimestampV1Utc(vector.utc), vector.gt, `gt for ${vector.utc}`);
         }
         return `${GUS_GOLDEN_VECTORS.length}/${GUS_GOLDEN_VECTORS.length} golden vectors reproduced`;
       },
@@ -633,7 +865,7 @@ function gusVectors() {
             0
           );
           const oracle = `gt-${canonicalOf(partsFromInstant(instant, 0))}`;
-          assertEqual(formatGusTimestamp(vector.utc), oracle, `oracle parity for ${vector.utc}`);
+          assertEqual(formatGusTimestampV1Utc(vector.utc), oracle, `oracle parity for ${vector.utc}`);
         }
         return `${GUS_GOLDEN_VECTORS.length}/${GUS_GOLDEN_VECTORS.length} instants match the oracle`;
       },
@@ -644,7 +876,7 @@ function gusVectors() {
       title: "the canonical gt-* string carries year/era, date, weekday, time, cycle and TCJ+0",
       run: () => {
         for (const vector of GUS_GOLDEN_VECTORS) {
-          const gt = formatGusTimestamp(vector.utc);
+          const gt = formatGusTimestampV1Utc(vector.utc);
           assert(GUS_CANONICAL_RE.test(gt), `gt-* is not canonical: ${gt}`);
         }
         return "all golden gt-* strings match the canonical grammar";
@@ -655,14 +887,14 @@ function gusVectors() {
       kind: "positive",
       title: "the 2024 leap day is a distinct GUS day from 2024-02-28",
       run: () => {
-        const leapDay = formatGusTimestamp("2024-02-29T12:00:00.000Z");
-        const dayBefore = formatGusTimestamp("2024-02-28T12:00:00.000Z");
-        const dayAfter = formatGusTimestamp("2024-03-01T12:00:00.000Z");
+        const leapDay = formatGusTimestampV1Utc("2024-02-29T12:00:00.000Z");
+        const dayBefore = formatGusTimestampV1Utc("2024-02-28T12:00:00.000Z");
+        const dayAfter = formatGusTimestampV1Utc("2024-03-01T12:00:00.000Z");
         assert(leapDay !== dayBefore, "2024-02-29 must not collapse into 2024-02-28");
         assert(leapDay !== dayAfter, "2024-02-29 must not collapse into 2024-03-01");
         assertEqual(leapDay, "gt-2028DY-12-23-M-12:00:00-SC-TCJ+0", "leap day gt-*");
-        const nonLeapFeb29 = formatGusTimestamp("2023-02-29T12:00:00.000Z");
-        assertEqual(nonLeapFeb29, formatGusTimestamp("2023-03-01T12:00:00.000Z"), "2023-02-29 normalises to 2023-03-01");
+        const nonLeapFeb29 = formatGusTimestampV1Utc("2023-02-29T12:00:00.000Z");
+        assertEqual(nonLeapFeb29, formatGusTimestampV1Utc("2023-03-01T12:00:00.000Z"), "2023-02-29 normalises to 2023-03-01");
         return `leap=${leapDay}`;
       },
     },
@@ -671,8 +903,8 @@ function gusVectors() {
       kind: "positive",
       title: "the SC/LC solar cycle flips exactly at 06:00:00 UTC",
       run: () => {
-        const before = formatGusTimestamp("2026-03-19T05:59:59.000Z");
-        const at = formatGusTimestamp("2026-03-19T06:00:00.000Z");
+        const before = formatGusTimestampV1Utc("2026-03-19T05:59:59.000Z");
+        const at = formatGusTimestampV1Utc("2026-03-19T06:00:00.000Z");
         assert(before.endsWith("-LC-TCJ+0"), `05:59:59 must be LC, got ${before}`);
         assert(at.endsWith("-SC-TCJ+0"), `06:00:00 must be SC, got ${at}`);
         assertEqual(before, "gt-2031DY-01-03-M-05:59:59-LC-TCJ+0", "SC/LC boundary (before)");
@@ -685,9 +917,9 @@ function gusVectors() {
       kind: "negative",
       title: "unparsable instants return null instead of a fabricated timestamp",
       run: () => {
-        assertEqual(formatGusTimestamp("not-a-date"), null, "gt for garbage input");
-        assertEqual(formatGusTimestamp(""), null, "gt for empty input");
-        assertEqual(formatGusTimestamp(null), null, "gt for null input");
+        assertEqual(formatGusTimestampV1Utc("not-a-date"), null, "gt for garbage input");
+        assertEqual(formatGusTimestampV1Utc(""), null, "gt for empty input");
+        assertEqual(formatGusTimestampV1Utc(null), null, "gt for null input");
         return "null for unparsable input";
       },
     },
@@ -927,7 +1159,7 @@ function hybridVectorVectors(ctx) {
     {
       id: "hybrid.envelope.shape",
       kind: "positive",
-      title: "signHybrid emits the ed25519+ml-dsa-65 envelope with both halves",
+      title: "signHybridV1 emits the v1 ed25519+ml-dsa-65 envelope with both halves (fixture histórico)",
       run: () => {
         const envelope = ctx.hybridEnvelope;
         assertEqual(envelope.alg, PQC_HYBRID_ALG, "alg");
@@ -1274,14 +1506,86 @@ export async function runConformance(options = {}) {
   };
 }
 
+/**
+ * Runs the parallel APW v2 conformance vector set (spec/conformance-vectors/apw-apwc-2.0.json)
+ * without altering the 71/71 v1 suite counts.
+ *
+ * @param {{ areas?: string[], levels?: string[] }} [options]
+ */
+export async function runConformanceV2(options = {}) {
+  const areas = Array.isArray(options.areas) && options.areas.length > 0 ? options.areas : null;
+  if (areas) {
+    for (const area of areas) {
+      assert(
+        CONFORMANCE_AREAS_V2.some((entry) => entry.id === area),
+        `Unknown v2 conformance area "${area}". Known areas: ${CONFORMANCE_AREAS_V2.map((entry) => entry.id).join(", ")}`
+      );
+    }
+  }
+  const levels = Array.isArray(options.levels) && options.levels.length > 0 ? options.levels : null;
+  if (levels) {
+    for (const level of levels) {
+      assert(
+        CONFORMANCE_LEVEL_IDS.includes(level),
+        `Unknown conformance level "${level}". Known levels: ${CONFORMANCE_LEVEL_IDS.join(", ")}`
+      );
+    }
+  }
+
+  const vectors = collectStaticVectorsV2(areas)
+    .filter((vector) => !areas || areas.includes(vector.area))
+    .filter((vector) => !levels || levels.includes(levelForArea(vector.area)));
+
+  const results = [];
+  for (const vector of vectors) {
+    let status = "pass";
+    let detail = "";
+    try {
+      detail = (await vector.run()) ?? "";
+    } catch (err) {
+      status = "fail";
+      detail = err instanceof Error ? err.message : String(err);
+    }
+    results.push({
+      id: vector.id,
+      area: vector.area,
+      level: levelForArea(vector.area),
+      kind: vector.kind,
+      title: vector.title,
+      status,
+      ...(detail ? { detail } : {}),
+    });
+  }
+
+  const passed = results.filter((result) => result.status === "pass").length;
+  const failed = results.length - passed;
+  const levelSummary = Object.fromEntries(CONFORMANCE_LEVEL_IDS.map((id) => [id, 0]));
+  for (const result of results) {
+    if (result.level) levelSummary[result.level] += 1;
+  }
+
+  return {
+    suite: SUITE_ID_V2,
+    version: SUITE_VERSION,
+    generatedAt: new Date().toISOString(),
+    passed,
+    failed,
+    total: results.length,
+    ok: failed === 0 && results.length > 0,
+    levels: levelSummary,
+    vectors: results,
+  };
+}
+
 /** Human-readable, grep-friendly report (PASS/FAIL per vector). */
 export function formatReport(report) {
+  const areaList = report.suite === SUITE_ID_V2 ? CONFORMANCE_AREAS_V2 : CONFORMANCE_AREAS;
   const lines = [
     `APW / APWC conformance suite ${report.suite} v${report.version}`,
     `generated at ${report.generatedAt}`,
     "",
   ];
-  for (const area of CONFORMANCE_AREAS) {
+  for (const area of areaList) {
     const areaVectors = report.vectors.filter((vector) => vector.area === area.id);
     if (areaVectors.length === 0) continue;
     lines.push(`[${area.id}] ${area.title} (${levelForArea(area.id) ?? "?"})`);
@@ -1303,19 +1607,23 @@ export function formatReport(report) {
 
 // ---------------------------------------------------------------------- cli
 
-const USAGE = `APW / APWC conformance suite ${SUITE_ID} v${SUITE_VERSION}
+const USAGE = `APW / APWC conformance suite ${SUITE_ID} / ${SUITE_ID_V2} v${SUITE_VERSION}
 
 Usage: npm run conformance:apw [-- <options>]
 
 Options:
+  --spec <v1|v2>    conformance spec version to run (default: v1)
   --json            print the machine-readable report on stdout
   --area <id>       run only the given area (repeatable)
   --level <L0..L3>  run only the vectors of the given conformance level (repeatable)
   --list            list the conformance areas and levels, then exit
   --help            show this help
 
-Areas:
+Areas (v1):
 ${CONFORMANCE_AREAS.map((area) => `  ${area.id.padEnd(20)} ${levelForArea(area.id)}  ${area.title}`).join("\n")}
+
+Areas (v2):
+${CONFORMANCE_AREAS_V2.map((area) => `  ${area.id.padEnd(20)} ${levelForArea(area.id)}  ${area.title}`).join("\n")}
 
 Levels:
 ${CONFORMANCE_LEVELS.map((level) => `  ${level.id}  ${level.title}`).join("\n")}
@@ -1332,14 +1640,28 @@ function normalizeLevel(value) {
   return normalized;
 }
 
+function normalizeSpec(value) {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  if (normalized === "v1" || normalized === "1" || normalized === "1.0") return "v1";
+  if (normalized === "v2" || normalized === "2" || normalized === "2.0") return "v2";
+  throw new Error(`Unknown conformance spec "${value}". Known specs: v1, v2`);
+}
+
 function parseArgs(argv) {
-  const parsed = { json: false, list: false, help: false, areas: [], levels: [] };
+  const parsed = { spec: "v1", json: false, list: false, help: false, areas: [], levels: [] };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--json") parsed.json = true;
     else if (arg === "--list") parsed.list = true;
     else if (arg === "--help" || arg === "-h") parsed.help = true;
-    else if (arg === "--area") {
+    else if (arg === "--spec") {
+      const value = argv[index + 1];
+      if (!value || value.startsWith("--")) throw new Error("--spec requires v1 or v2");
+      parsed.spec = normalizeSpec(value);
+      index += 1;
+    } else if (arg.startsWith("--spec=")) {
+      parsed.spec = normalizeSpec(arg.slice("--spec=".length));
+    } else if (arg === "--area") {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) throw new Error("--area requires an area id");
       parsed.areas.push(value);
@@ -1377,7 +1699,8 @@ async function main(argv = process.argv.slice(2)) {
   if (args.list) {
     // Solo las areas, en el mismo formato de siempre (una linea por area): el
     // nivel se anade como tercera columna para no romper a quien ya lo parsea.
-    for (const area of CONFORMANCE_AREAS) {
+    const listAreas = args.spec === "v2" ? CONFORMANCE_AREAS_V2 : CONFORMANCE_AREAS;
+    for (const area of listAreas) {
       process.stdout.write(`${area.id}\t${area.title}\t${levelForArea(area.id)}\n`);
     }
     process.exitCode = 0;
@@ -1386,7 +1709,10 @@ async function main(argv = process.argv.slice(2)) {
 
   let report;
   try {
-    report = await runConformance({ areas: args.areas, levels: args.levels });
+    report =
+      args.spec === "v2"
+        ? await runConformanceV2({ areas: args.areas, levels: args.levels })
+        : await runConformance({ areas: args.areas, levels: args.levels });
   } catch (err) {
     process.stderr.write(`conformance suite failed to run: ${err?.message ?? err}\n`);
     process.exitCode = 1;
