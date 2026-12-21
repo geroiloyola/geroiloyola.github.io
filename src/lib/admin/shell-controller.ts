@@ -4,15 +4,92 @@ import {
   type AdminMode,
 } from "../admin-capabilities";
 import { disconnectGitHubAdminSession } from "../admin-auth-gate";
-import { readGitHubSession } from "../github-direct-commit";
+import { getRepoVisibility, readGitHubSession } from "../github-direct-commit";
+import { ADMIN_LANG_EVENT, adminT } from "./admin-i18n";
 import { initCommandPalette } from "./command-palette";
 import { ADMIN_COPY } from "./copy.es";
-import { initAdminLang } from "./lang-controller";
+import { currentAdminLang, initAdminLang } from "./lang-controller";
 
 const NAV_STORAGE_KEY = "portaless:admin:nav";
 const RAIL_STORAGE_KEY = "portaless_admin_rail";
 const ADMIN_THEME_STORAGE_KEY = "portaless:admin:theme";
 const SITE_THEME_STORAGE_KEY = "portaless-theme";
+
+export const REPO_VISIBILITY_CACHE_PREFIX = "portaless.github_repo_visibility.";
+export const REPO_VISIBILITY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function getDefaultSessionStorage(): Storage | null {
+  try {
+    return typeof globalThis !== "undefined" && "sessionStorage" in globalThis
+      ? (globalThis.sessionStorage ?? null)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readCachedRepoVisibility(
+  repo: string,
+  storage: Storage | null = getDefaultSessionStorage(),
+  now = Date.now()
+): "private" | "public" | null {
+  if (!storage || !repo) return null;
+  try {
+    const raw = storage.getItem(`${REPO_VISIBILITY_CACHE_PREFIX}${repo}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { visibility?: unknown; cachedAt?: unknown };
+    if (
+      (parsed?.visibility !== "private" && parsed?.visibility !== "public") ||
+      typeof parsed?.cachedAt !== "number" ||
+      !Number.isFinite(parsed.cachedAt)
+    ) {
+      return null;
+    }
+    if (now - parsed.cachedAt > REPO_VISIBILITY_CACHE_TTL_MS || now < parsed.cachedAt) {
+      return null;
+    }
+    return parsed.visibility;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedRepoVisibility(
+  repo: string,
+  visibility: "private" | "public",
+  storage: Storage | null = getDefaultSessionStorage(),
+  now = Date.now()
+): void {
+  if (!storage || !repo) return;
+  try {
+    storage.setItem(
+      `${REPO_VISIBILITY_CACHE_PREFIX}${repo}`,
+      JSON.stringify({ visibility, cachedAt: now })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearRepoVisibilityCache(
+  storage: Storage | null = getDefaultSessionStorage()
+): void {
+  if (!storage) return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (key && key.startsWith(REPO_VISIBILITY_CACHE_PREFIX)) {
+        keysToRemove.push(key);
+      }
+    }
+    for (const key of keysToRemove) {
+      storage.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -233,6 +310,7 @@ export function initAdminShell(): void {
     for (const btn of accountDisconnectBtns) {
       btn.addEventListener("click", () => {
         closeAllAccountMenus();
+        clearRepoVisibilityCache();
         const gateDisconnect = shell.querySelector<HTMLButtonElement>("[data-ag-disconnect-btn]");
         if (gateDisconnect) {
           gateDisconnect.click();
@@ -273,13 +351,61 @@ export function initAdminShell(): void {
       });
     }
 
-    // 9. ConnectionPill + capability filtering + AuthGate sync
+    // 9. ConnectionPill + capability filtering + AuthGate sync + Topbar space badge
     const connectionTexts = shell.querySelectorAll<HTMLElement>("[data-ad-connection-text]");
     const connectionPills = shell.querySelectorAll<HTMLElement>("[data-ad-connection-pill]");
+    const spaceBadges = shell.querySelectorAll<HTMLElement>("[data-space-badge]");
     const navItems = shell.querySelectorAll<HTMLElement>("[data-ad-requires]");
     const nodeOnlyGroups = shell.querySelectorAll<HTMLElement>("[data-ad-node-only-group]");
 
     let currentMode: AdminMode = "locked";
+    let currentSpaceKind: "private" | "public" | null = null;
+    let currentSpaceRepo = "";
+
+    function renderSpaceBadge(): void {
+      const lang = currentAdminLang();
+      for (const badge of spaceBadges) {
+        if (!currentSpaceKind) {
+          badge.hidden = true;
+          badge.removeAttribute("data-space-kind");
+          badge.textContent = "";
+          badge.removeAttribute("title");
+          continue;
+        }
+        const label = adminT(lang, currentSpaceKind === "private" ? "space.private" : "space.public");
+        badge.dataset.spaceKind = currentSpaceKind;
+        badge.textContent = label;
+        badge.title = currentSpaceRepo ? `${label} · ${currentSpaceRepo}` : label;
+        badge.hidden = false;
+      }
+    }
+
+    async function syncSpaceBadgeForGitHub(): Promise<void> {
+      const gh = readGitHubSession();
+      if (!gh) {
+        currentSpaceKind = null;
+        currentSpaceRepo = "";
+        renderSpaceBadge();
+        return;
+      }
+      currentSpaceRepo = gh.repo;
+      const cached = readCachedRepoVisibility(gh.repo);
+      if (cached) {
+        currentSpaceKind = cached;
+        renderSpaceBadge();
+        return;
+      }
+      try {
+        const vis = await getRepoVisibility(gh);
+        const kind: "private" | "public" = vis.private ? "private" : "public";
+        currentSpaceKind = kind;
+        currentSpaceRepo = vis.fullName || gh.repo;
+        writeCachedRepoVisibility(gh.repo, kind);
+        renderSpaceBadge();
+      } catch {
+        // Keep badge hidden if repo visibility cannot be verified
+      }
+    }
 
     function applyMode(mode: AdminMode) {
       currentMode = mode;
@@ -305,10 +431,17 @@ export function initAdminShell(): void {
         } else {
           connText = ADMIN_COPY.connection.githubPrefix;
         }
-      } else if (mode === "cloudflare") {
-        connText = ADMIN_COPY.connection.cloudflare;
-      } else if (mode === "node") {
-        connText = ADMIN_COPY.connection.node;
+        void syncSpaceBadgeForGitHub();
+      } else {
+        if (mode === "locked") clearRepoVisibilityCache();
+        currentSpaceKind = null;
+        currentSpaceRepo = "";
+        renderSpaceBadge();
+        if (mode === "cloudflare") {
+          connText = ADMIN_COPY.connection.cloudflare;
+        } else if (mode === "node") {
+          connText = ADMIN_COPY.connection.node;
+        }
       }
 
       for (const el of connectionTexts) el.textContent = connText;
@@ -374,6 +507,10 @@ export function initAdminShell(): void {
       } else {
         applyMode(normalizeAuthMode(detail.kind));
       }
+    });
+
+    window.addEventListener(ADMIN_LANG_EVENT, () => {
+      renderSpaceBadge();
     });
 
     // 10. Linear-style keyboard shortcuts + Cmd/Ctrl+K
