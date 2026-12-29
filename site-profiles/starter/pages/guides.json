@@ -4,10 +4,6 @@
   "title": "Guides — Playbooks prácticos de Portaless, TypeScript e IA · Geroi Loyola",
   "description": "Guías paso a paso y playbooks públicos: instalar y exprimir Portaless (GitHub Pages, Cloudflare, Docker, /admin/editor), TypeScript modular, agentes MCP y CSP estricto.",
   "theme": "geroi-editorial",
-  "alternateLang": {
-    "code": "en",
-    "href": "/pages/en-guides/"
-  },
   "flairs": [
     "Guides",
     "Portaless",
