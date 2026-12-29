@@ -96,7 +96,7 @@ function siteProfileIntegration(profile) {
 // copian a dist/.
 export default defineConfig({
   output: "static",
-  site: process.env.PORTALESS_SITE_URL || "https://tu-usuario.github.io",
+  site: process.env.PORTALESS_SITE_URL || "https://geroiloyola.github.io",
   base: process.env.PORTALESS_BASE_PATH || "/",
   // outDir alterno para builds de verificacion (el sweep de enlaces construye
   // con la base de produccion sin pisar el dist/ que usa Playwright).

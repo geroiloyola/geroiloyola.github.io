@@ -1,5 +1,17 @@
 name: Deploy Portaless Hub to GitHub Pages
 
+# Thin wrapper (M-17) around the reusable Pages workflow pinned at
+# geroiloyola/portaless@v2.3.2. Triggers are unchanged (push to main,
+# manual dispatch, daily schedule that publishes posts whose publishAt
+# already expired). The reusable builds with Node 24 and deploys with
+# least-privilege job permissions (build: contents:read; deploy:
+# pages:write + id-token:write).
+#
+# Note: the reusable only passes PORTALESS_SITE_PROFILE to the build, so the
+# absolute site URL is taken from the user-owned astro.config.mjs default
+# (https://geroiloyola.github.io), which keeps canonical/og:url/hreflang
+# identical to the previous workflow that set PORTALESS_SITE_URL explicitly.
+
 on:
   push:
     branches: ["main"]
@@ -9,42 +21,16 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: npm
-      - run: npm ci --no-audit --no-fund
-      - name: Build static starter hub
-        env:
-          PORTALESS_SITE_PROFILE: starter
-          PORTALESS_SITE_URL: https://geroiloyola.github.io
-          PORTALESS_BASE_PATH: /
-          SITE_LANG: es
-        run: npm run build
-      - name: Verify strict CSP static sweep
-        run: node node_modules/vitest/vitest.mjs run tests/unit/static-sweep.test.ts
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist
-
   deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+    # Grant only what the reusable's deploy job needs; its build job
+    # downgrades itself to contents:read inside the reusable workflow.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: geroiloyola/portaless/.github/workflows/reusable-deploy-pages.yml@v2.3.2
+    with:
+      site_profile: starter
+      dist_path: dist
