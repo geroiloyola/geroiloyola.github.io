@@ -4,10 +4,6 @@
   "title": "Projects — Open Source & Experience · Geroi Loyola",
   "description": "Open-source projects (Portaless, Verared, Gerarion, Tokenless) plus an editable CV structure for private systems and engineering experience.",
   "theme": "geroi-editorial",
-  "alternateLang": {
-    "code": "es",
-    "href": "/pages/projects/"
-  },
   "flairs": [
     "Portaless",
     "Open Source",

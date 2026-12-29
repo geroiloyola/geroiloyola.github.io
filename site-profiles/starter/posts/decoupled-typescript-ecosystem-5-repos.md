@@ -1,10 +1,11 @@
 ---
-title: "Building a decoupled TypeScript ecosystem: lessons from splitting Portaless and Verared into 5 repos"
 description: "Practical architecture lessons from splitting a monolithic CMS + trust stack into 5 independent repositories with strict unidirectional import boundaries and sha512-pinned npm packages."
+flairs:
+  - "Open Source"
+  - "Portaless"
 pubDate: 2026-11-26
-flairs: ["Open Source", "Portaless"]
+title: "Building a decoupled TypeScript ecosystem: lessons from splitting Portaless and Verared into 5 repos"
 ---
-
 # Building a decoupled TypeScript ecosystem: lessons from splitting Portaless and Verared into 5 repos
 
 Monorepos are great for moving fast early on, but when a project mixes **normative protocol specifications**, **reusable cryptographic primitives**, **a third-party plugin SDK**, **fictional demo templates**, and **a full CMS runtime**, keeping everything in one repository creates hidden coupling and licensing ambiguity.
