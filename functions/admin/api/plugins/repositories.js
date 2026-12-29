@@ -7,9 +7,9 @@
 // Fails cleanly with configErrorPayload("storage_not_configured") when no DB is configured.
 
 import {
-  OFFICIAL_PLUGIN_SIGNING_DIDS,
   verifyApplinsIndex,
 } from "../../../../src/lib/plugin-trust.ts";
+import { OFFICIAL_APPLINS_ROOT } from "../../../../src/lib/trust-roots.mjs";
 import { verifyMlDsa65 } from "../../../_shared/pqc-hybrid.js";
 import { canManageNodeAdmin } from "../../../../src/lib/rbac.ts";
 import { createSiteSettingsStore } from "../../../_shared/site-settings.js";
@@ -26,12 +26,16 @@ const REPOS_SETTINGS_KEY = "applins.repositories";
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_COMMUNITY_REPOS = 25;
 
+// M-11 (Ola 4 PR-1): el repositorio oficial se consume desde la SSOT
+// src/lib/trust-roots.mjs (OFFICIAL_APPLINS_ROOT). Se eliminaron las copias
+// desincronizadas (url verared.org/applins/index.v1.json, fingerprint
+// "official-core-pinned" y publisherDid copiado a mano).
 export const OFFICIAL_APPLINS_REPO = Object.freeze({
-  repoId: "portaless-official",
-  name: "Portaless Official Applins",
-  url: "https://verared.org/applins/index.v1.json",
-  publisherDid: OFFICIAL_PLUGIN_SIGNING_DIDS[0],
-  fingerprint: "official-core-pinned",
+  repoId: OFFICIAL_APPLINS_ROOT.repoId,
+  name: OFFICIAL_APPLINS_ROOT.name,
+  url: OFFICIAL_APPLINS_ROOT.indexUrl,
+  publisherDid: OFFICIAL_APPLINS_ROOT.publisherDid,
+  fingerprint: OFFICIAL_APPLINS_ROOT.fingerprint,
   status: "verified_v2_hybrid",
   official: true,
   entriesCount: 0,
@@ -130,6 +134,7 @@ export async function onRequestPost(context) {
     // SEC-06 (v1.3.2): en self-host se inyecta env.__PORTALESS_DIRECTORY_FETCHER
     // (DNS pinning del runtime Node); en workerd cae al fetch global.
     const fetched = await fetchSafeApplinsJson(safeUrl, {
+      env: context.env,
       fetchImpl: context.env?.__PORTALESS_DIRECTORY_FETCHER,
     });
     safeUrl = fetched.url;

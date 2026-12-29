@@ -11,6 +11,7 @@ import {
   verifyPluginSignature,
   verifyPluginTrust,
 } from "../../../../src/lib/plugin-trust.ts";
+import { OFFICIAL_APPLINS_ROOT } from "../../../../src/lib/trust-roots.mjs";
 import { verifyMlDsa65 } from "../../../_shared/pqc-hybrid.js";
 import {
   PqcKeyPinConfigError,
@@ -57,9 +58,12 @@ const KNOWN_ECOSYSTEM_PLUGINS = [
   {
     id: "portaless-plugin-forms",
     name: "Bandeja de Formularios (@portaless/plugin-forms)",
-    source: "Plugin externo firmado (portaless-plugin-signature/v1)",
+    // M-11: absorbido en geroiloyola/portaless-applins (Ola 3) y firmado con la
+    // raíz oficial de Applins (SSOT src/lib/trust-roots.mjs), ya no con un DID
+    // copiado a mano.
+    source: "Applin del catálogo oficial firmado (portaless-plugin-signature/v2)",
     tier: "official",
-    publisherDid: "did:key:z6MkoLCsLN3TxQNZwP9jqJbws4fmnt93RNDqiCy22Vn93jtW", // gitleaks:allow
+    publisherDid: OFFICIAL_APPLINS_ROOT.publisherDid,
   },
 ];
 
@@ -136,6 +140,7 @@ export async function onRequestPost(context) {
         // SEC-06 (v1.3.2): en self-host se inyecta env.__PORTALESS_DIRECTORY_FETCHER
         // (DNS pinning del runtime Node); en workerd cae al fetch global.
         const fetched = await fetchSafeApplinsJson(payload.repositoryUrl, {
+          env: context.env,
           fetchImpl: context.env?.__PORTALESS_DIRECTORY_FETCHER,
         });
         indexDoc = fetched.data;

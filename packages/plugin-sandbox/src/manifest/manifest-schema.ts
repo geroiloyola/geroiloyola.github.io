@@ -16,7 +16,7 @@ export interface ManifestValidationResult {
  * contra package.json (tests/unit/plugin-sdk-parity.test.ts) para que no
  * derive en silencio.
  */
-export const CORE_VERSION = "0.1.0-rc.2";
+export const CORE_VERSION = "2.3.2";
 
 /**
  * ¿La version del core satisface el rango de `engines.portaless`? Misma
@@ -67,6 +67,24 @@ export function validateManifest(manifest: PluginManifest): ManifestValidationRe
       errors.push('"engines" debe ser un objeto (ej. { "portaless": "^0.0.11" }).');
     } else if (manifest.engines.portaless !== undefined && (typeof manifest.engines.portaless !== "string" || !manifest.engines.portaless.trim())) {
       errors.push('"engines.portaless" debe ser un rango semver no vacio.');
+    }
+  }
+
+  if (manifest.trustTier !== undefined) {
+    const validTiers = new Set(["official", "certified", "verified", "community"]);
+    if (typeof manifest.trustTier !== "string" || !validTiers.has(manifest.trustTier)) {
+      errors.push('"trustTier" debe ser "official", "certified", "verified" o "community".');
+    }
+  }
+
+  if (manifest.publisher !== undefined) {
+    if (typeof manifest.publisher !== "object" || manifest.publisher === null || Array.isArray(manifest.publisher)) {
+      errors.push('"publisher" debe ser un objeto.');
+    } else if (
+      manifest.publisher.did !== undefined &&
+      (typeof manifest.publisher.did !== "string" || !manifest.publisher.did.trim())
+    ) {
+      errors.push('"publisher.did" debe ser un DID no vacio.');
     }
   }
 
