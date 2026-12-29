@@ -1,12 +1,10 @@
 ---
-description: "Por qué eliminar 'unsafe-inline' de script-src es la base de una arquitectura web moderna, cómo lograrlo en Astro y por qué protege tanto a humanos como a agentes."
-flairs:
-  - "Web"
-  - "Portaless"
-  - "Guides"
-pubDate: "2026-11-26"
 title: "Cómo diseñar una web moderna sin 'unsafe-inline' en CSP (y por qué importa para agentes e IA)"
+description: "Por qué eliminar 'unsafe-inline' de script-src es la base de una arquitectura web moderna, cómo lograrlo en Astro y por qué protege tanto a humanos como a agentes."
+pubDate: 2026-11-26
+flairs: ["Web", "Portaless", "Guides"]
 ---
+
 # Cómo diseñar una web moderna sin `'unsafe-inline'` en CSP (y por qué importa para agentes e IA)
 
 Durante años, muchos sitios modernos han mantenido `'unsafe-inline'` en `script-src` porque quitarlo parece incómodo: hay un script pequeño para inicializar el modo oscuro, un `onclick="..."` heredado en algún botón o un fragmento inyectado en el layout.

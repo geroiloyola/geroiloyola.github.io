@@ -4,6 +4,10 @@
   "title": "Profile — Personal Mini-Wiki · Geroi Loyola",
   "description": "Geroi Loyola personal mini-wiki: editable bio, Now section, core stack, architecture principles, and contact slots.",
   "theme": "geroi-editorial",
+  "alternateLang": {
+    "code": "es",
+    "href": "/pages/profile/"
+  },
   "flairs": [
     "Web"
   ],

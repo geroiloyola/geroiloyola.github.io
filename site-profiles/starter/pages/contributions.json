@@ -4,6 +4,10 @@
   "title": "Contributions — FOSS, Especificaciones y Side-Projects · Geroi Loyola",
   "description": "Aportes abiertos a la comunidad FOSS: ecosistema Portaless y Verared, especificaciones CC BY 4.0, paquetes @verared/*, herramientas y experimentos.",
   "theme": "geroi-editorial",
+  "alternateLang": {
+    "code": "en",
+    "href": "/pages/en-contributions/"
+  },
   "flairs": [
     "Open Source",
     "Portaless"
