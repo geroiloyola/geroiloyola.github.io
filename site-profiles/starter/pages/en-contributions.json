@@ -4,10 +4,6 @@
   "title": "Contributions — FOSS, Specs & Side-Projects · Geroi Loyola",
   "description": "Open-source community contributions: Portaless and Verared ecosystem, CC BY 4.0 specifications, @verared/* npm packages, tools, and experiments.",
   "theme": "geroi-editorial",
-  "alternateLang": {
-    "code": "es",
-    "href": "/pages/contributions/"
-  },
   "flairs": [
     "Open Source",
     "Portaless"
