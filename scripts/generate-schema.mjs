@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Genera schema.sql (raiz) concatenando sus 33 fuentes reales en orden:
+// Genera schema.sql (raiz) concatenando sus 35 fuentes reales en orden:
 //   5 schema.sql de paquete (auth, permissions, trust-layer ledger,
-//   visual-elements, apw-resolver) + 28 addendums de schema-additions/*.sql.
+//   visual-elements, apw-resolver) + 30 addendums de schema-additions/*.sql.
 //
 //   node scripts/generate-schema.mjs   (o: npm run generate-schema)
 //
@@ -59,6 +59,18 @@ const SOURCES = [
   { path: "schema-additions/plugin-email-quota.sql", selfBanner: true },
   { path: "schema-additions/publication-runs.sql", selfBanner: true },
   { path: "schema-additions/resolution-budget-config.sql", selfBanner: true },
+  { path: "schema-additions/publications.sql", selfBanner: true },
+  { path: "schema-additions/posse-syndications.sql", selfBanner: true },
+  { path: "schema-additions/newsletter.sql", selfBanner: true },
+  { path: "schema-additions/webmentions.sql", selfBanner: true },
+  { path: "schema-additions/public-rate-limits.sql", selfBanner: true },
+  { path: "schema-additions/pqc-hybrid.sql", selfBanner: true },
+  { path: "schema-additions/federation.sql", selfBanner: true },
+  { path: "schema-additions/provenance.sql", selfBanner: true },
+  { path: "schema-additions/voter-reputation.sql", selfBanner: true },
+  { path: "schema-additions/webhooks-openapi-sessions-2fa.sql", selfBanner: true },
+  { path: "schema-additions/activitypub-inbox.sql", selfBanner: true },
+  { path: "schema-additions/did-key-events.sql", selfBanner: true },
 ];
 
 const BANNER_LINE = "-- -----------------------------------------------------------------------------";

@@ -1,4 +1,6 @@
 import type { SandboxAdapter, SandboxExecutionInput, SandboxExecutionResult, CapabilityId, CapabilityHostBridge } from "../types";
+import { safeSandboxFetch, type SandboxFetchPolicy } from "./safe-sandbox-fetch";
+import { BoundedIsolatePool } from "./bounded-isolate-pool";
 
 // v0.0.9.6 (PR #18): CapabilityHostBridge en ../types ya declara
 // formalmente contentRead/contentWrite (mismo shape que mediaRead/
@@ -151,60 +153,128 @@ const DEFAULT_MEMORY_LIMIT_MB = 128;
 const DEFAULT_TIMEOUT_MS = 5000;
 const DEFAULT_POOL_MAX_ISOLATES = 4;
 
+export const MAX_SANDBOX_LOG_BYTES = 64 * 1024; // 64 KiB por ejecucion
+
+function safeFormatLogArg(arg: unknown): string {
+  if (typeof arg === "string") return arg;
+  if (typeof arg === "number" || typeof arg === "boolean" || arg === null || arg === undefined) {
+    return String(arg);
+  }
+  try {
+    return JSON.stringify(arg);
+  } catch {
+    return "[unserializable]";
+  }
+}
+
+/**
+ * Logger acotado a `maxBytes` (default 64 KiB UTF-8) por ejecucion de plugin.
+ * Evita flooding de stdout/logs desde codigo no confiable.
+ */
+export function createBoundedSandboxLogger(
+  pluginName: string,
+  maxBytes: number = MAX_SANDBOX_LOG_BYTES,
+  sink: (line: string) => void = (line) => console.log(line)
+): {
+  log: (...args: unknown[]) => void;
+  getBytesUsed: () => number;
+  isTruncated: () => boolean;
+} {
+  const limit = Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.floor(maxBytes) : MAX_SANDBOX_LOG_BYTES;
+  const prefix = `[plugin:${pluginName}]`;
+  let bytesUsed = 0;
+  let truncated = false;
+
+  const log = (...args: unknown[]): void => {
+    if (truncated) return;
+    const body = args.map(safeFormatLogArg).join(" ");
+    const line = body.length > 0 ? `${prefix} ${body}` : prefix;
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    if (bytesUsed + lineBytes > limit) {
+      const remaining = limit - bytesUsed;
+      if (remaining > 0) {
+        const sliced = Buffer.from(line, "utf8").subarray(0, remaining).toString("utf8");
+        if (sliced.length > 0) {
+          sink(sliced);
+          bytesUsed += Buffer.byteLength(sliced, "utf8");
+        }
+      }
+      truncated = true;
+      return;
+    }
+    bytesUsed += lineBytes;
+    sink(line);
+  };
+
+  return {
+    log,
+    getBytesUsed: () => bytesUsed,
+    isTruncated: () => truncated,
+  };
+}
+
 export interface NodeIsolatedVmAdapterConfig {
   memoryLimitMb?: number;
   timeoutMs?: number;
   installedVersion: string;
   networkAllowlistOverride?: string[];
   poolMaxIsolates?: number;
+  /** SEC-03: timeout de espera en cola del pool (default 5000 ms). */
+  poolAcquireTimeoutMs?: number;
+  /** SEC-03: tamaño maximo de la cola de espera (default maxIsolates * 4). */
+  poolMaxQueueSize?: number;
+  /** SEC-01: timeout global del puente network:fetch (default 8000 ms). */
+  fetchTimeoutMs?: number;
+  /** SEC-01: tope duro de bytes de respuesta (default 1 MiB). */
+  fetchMaxResponseBytes?: number;
+  /** Fetcher inyectable para pruebas deterministas del puente network:fetch. */
+  fetchImpl?: typeof fetch;
+  /** Cuota maxima acumulada en bytes UTF-8 para __portalessLog (default 64 KiB). */
+  maxLogBytes?: number;
+  /** Sink de log inyectable para pruebas de cuota. */
+  logSink?: (line: string) => void;
 }
 
+// SEC-03: el pool delega en BoundedIsolatePool (helper puro, testeable sin
+// el binding nativo de isolated-vm). Techo duro de maxIsolates (nunca se
+// crea un Isolate extra cuando liveCount >= maxIsolates), cola FIFO
+// acotada con acquireTimeoutMs y rechazo tipado SandboxBusyError
+// (code "sandbox_busy") cuando la espera se agota o la cola esta llena;
+// functions/admin/api/plugins/run.js lo traduce a HTTP 503 + Retry-After.
 class IsolateVmPool {
-  private idle: import("isolated-vm").Isolate[] = [];
-  private liveCount = 0;
+  private readonly impl: BoundedIsolatePool<import("isolated-vm").Isolate>;
 
   constructor(
-    private readonly ivmModule: typeof import("isolated-vm"),
-    private readonly memoryLimitMb: number,
-    private readonly maxIsolates: number
-  ) {}
-
-  get stats() {
-    return { idle: this.idle.length, live: this.liveCount, max: this.maxIsolates };
+    ivmModule: typeof import("isolated-vm"),
+    memoryLimitMb: number,
+    maxIsolates: number,
+    acquireTimeoutMs?: number,
+    maxQueueSize?: number
+  ) {
+    this.impl = new BoundedIsolatePool<import("isolated-vm").Isolate>({
+      maxIsolates,
+      acquireTimeoutMs,
+      maxQueueSize,
+      createIsolate: () => new ivmModule.Isolate({ memoryLimit: memoryLimitMb }),
+      isDisposed: (isolate) => isolate.isDisposed,
+      dispose: (isolate) => isolate.dispose(),
+    });
   }
 
-  async acquire(): Promise<import("isolated-vm").Isolate> {
-    while (this.idle.length > 0) {
-      const candidate = this.idle.pop()!;
-      if (!candidate.isDisposed) return candidate;
-      this.liveCount--;
-    }
-    if (this.liveCount < this.maxIsolates) {
-      this.liveCount++;
-      return new this.ivmModule.Isolate({ memoryLimit: this.memoryLimitMb });
-    }
-    return new this.ivmModule.Isolate({ memoryLimit: this.memoryLimitMb });
+  get stats() {
+    return this.impl.stats;
+  }
+
+  acquire(): Promise<import("isolated-vm").Isolate> {
+    return this.impl.acquire();
   }
 
   release(isolate: import("isolated-vm").Isolate): void {
-    if (isolate.isDisposed) {
-      this.liveCount = Math.max(0, this.liveCount - 1);
-      return;
-    }
-    if (this.idle.length < this.maxIsolates) {
-      this.idle.push(isolate);
-    } else {
-      this.liveCount = Math.max(0, this.liveCount - 1);
-      isolate.dispose();
-    }
+    this.impl.release(isolate);
   }
 
   disposeAll(): void {
-    for (const isolate of this.idle) {
-      if (!isolate.isDisposed) isolate.dispose();
-    }
-    this.idle = [];
-    this.liveCount = 0;
+    this.impl.disposeAll();
   }
 }
 
@@ -220,12 +290,18 @@ export class NodeIsolatedVmAdapter implements SandboxAdapter {
     const maxIsolates = this.config.poolMaxIsolates;
     if (!maxIsolates || maxIsolates <= 0) return null;
     if (!this.pool) {
-      this.pool = new IsolateVmPool(ivm, this.config.memoryLimitMb ?? DEFAULT_MEMORY_LIMIT_MB, maxIsolates);
+      this.pool = new IsolateVmPool(
+        ivm,
+        this.config.memoryLimitMb ?? DEFAULT_MEMORY_LIMIT_MB,
+        maxIsolates,
+        this.config.poolAcquireTimeoutMs,
+        this.config.poolMaxQueueSize
+      );
     }
     return this.pool;
   }
 
-  get poolStats(): { idle: number; live: number; max: number } | null {
+  get poolStats(): { idle: number; live: number; max: number; queued: number } | null {
     return this.pool?.stats ?? null;
   }
 
@@ -265,6 +341,12 @@ export class NodeIsolatedVmAdapter implements SandboxAdapter {
     const isolate = pool ? await pool.acquire() : new ivm.Isolate({ memoryLimit: this.config.memoryLimitMb ?? DEFAULT_MEMORY_LIMIT_MB });
 
     const pendingFetchCalls: Promise<unknown>[] = [];
+    const executionAbortController = new AbortController();
+    const abortPendingFetches = () => {
+      if (!executionAbortController.signal.aborted) {
+        executionAbortController.abort(new Error("sandbox_execution_finished"));
+      }
+    };
 
     let context: import("isolated-vm").Context | undefined;
     try {
@@ -273,17 +355,37 @@ export class NodeIsolatedVmAdapter implements SandboxAdapter {
       await jail.set("global", jail.derefInto());
       const grantedSet = input.granted;
 
-      await jail.set("__portalessLog", (...args: unknown[]) => { console.log(`[plugin:${input.manifest.name}]`, ...args); });
+      const boundedLogger = createBoundedSandboxLogger(
+        input.manifest.name,
+        this.config.maxLogBytes ?? MAX_SANDBOX_LOG_BYTES,
+        this.config.logSink
+      );
+      await jail.set("__portalessLog", (...args: unknown[]) => {
+        boundedLogger.log(...args);
+      });
 
       if (grantedSet.has("network:fetch")) {
-        const allowedHosts = new Set(input.manifest.requestedCapabilities.find((c) => c.id === "network:fetch")?.allowedHosts ?? []);
+        const allowedHosts = input.manifest.requestedCapabilities.find((c) => c.id === "network:fetch")?.allowedHosts ?? [];
+        // SEC-01: todo el egress del plugin pasa por safeSandboxFetch --
+        // solo https:, allowlist + anti-SSRF (IPs privadas/loopback/
+        // link-local/CGNAT/ULA/multicast/IPv4-mapped bloqueadas aunque
+        // estuvieran en allowedHosts), opciones sanitizadas con lista
+        // blanca, redirecciones 3xx seguidas manualmente (max 3) y
+        // revalidadas en cada salto, timeout global con AbortSignal y
+        // tope duro de bytes leido en streaming. Las violaciones de
+        // política se registran como intentos denegados, igual que antes.
+        const fetchPolicy: SandboxFetchPolicy = {
+          allowedHosts,
+          timeoutMs: this.config.fetchTimeoutMs,
+          maxResponseBytes: this.config.fetchMaxResponseBytes,
+          fetchImpl: this.config.fetchImpl,
+          signal: executionAbortController.signal,
+          onPolicyViolation: () => { deniedAttempts.push("network:fetch"); },
+        };
         const fetchRef = new ivm.Reference((urlStr: string, opts?: string) => {
           const call = (async () => {
-            const parsed = new URL(urlStr);
-            if (!allowedHosts.has(parsed.host)) { deniedAttempts.push("network:fetch"); throw new Error(`Host no autorizado: ${parsed.host}`); }
-            const parsedOpts = opts ? JSON.parse(opts) : undefined;
-            const res = await fetch(urlStr, parsedOpts);
-            return await res.text();
+            const rawOpts = opts ? JSON.parse(opts) : undefined;
+            return await safeSandboxFetch(urlStr, rawOpts, fetchPolicy);
           })();
           pendingFetchCalls.push(call.catch(() => undefined));
           return call;
@@ -351,13 +453,16 @@ export class NodeIsolatedVmAdapter implements SandboxAdapter {
       const timeout = this.config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
       const rawResult = await script.run(context, { timeout, copy: true, promise: true } as any);
 
+      abortPendingFetches();
       await Promise.allSettled(pendingFetchCalls);
 
       return { success: true, output: rawResult, deniedCapabilityAttempts: deniedAttempts, durationMs: Date.now() - start, provider: this.providerName };
     } catch (err) {
+      abortPendingFetches();
       await Promise.allSettled(pendingFetchCalls);
       return { success: false, error: (err as Error).message, deniedCapabilityAttempts: deniedAttempts, durationMs: Date.now() - start, provider: this.providerName };
     } finally {
+      abortPendingFetches();
       try { context?.release(); } catch { /* ya liberado o nunca creado */ }
 
       if (pool) {

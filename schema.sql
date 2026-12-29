@@ -136,10 +136,19 @@ CREATE TABLE IF NOT EXISTS sessions (
   role TEXT NOT NULL,
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
-  mfa_verified INTEGER NOT NULL DEFAULT 0
+  mfa_verified INTEGER NOT NULL DEFAULT 0,
+  -- v0.11.0: id publico de la sesion (nunca el token ni su hash), ultima vez
+  -- visto, user agent saneado y revocacion inmediata. Las bases anteriores
+  -- reciben estas columnas de la migracion v25 o del ALTER del propio store.
+  id TEXT,
+  last_seen_at TEXT,
+  user_agent TEXT,
+  revoked_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_id ON sessions(id);
 
 -- Challenges de 2FA emitidos por login() y consumidos por completeMfaLogin().
 -- expires_at en milisegundos desde epoch. TTL 5 min, maximo 5 fallos.
@@ -228,10 +237,10 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
 );
 
 -- -----------------------------------------------------------------------------
--- @portaless/atomic-elements -- paginas persistidas
+-- @portaless/visual-elements -- paginas persistidas
 -- -----------------------------------------------------------------------------
 
--- Esquema de persistencia real de paginas (Atomic Elements), server-side.
+-- Esquema de persistencia real de paginas (Visual Elements), server-side.
 -- Espejo del patron usado en packages/permissions/src/stores/schema.sql y
 -- packages/trust-layer/src/ledger/schema.sql.
 
@@ -929,11 +938,11 @@ CREATE TABLE IF NOT EXISTS site_settings (
 -- -----------------------------------------------------------------------------
 -- v0.0.9.11 -- catalogo extensible de elementos (element packs)
 -- -----------------------------------------------------------------------------
--- La capa ABIERTA del catalogo de Atomic Elements: un plugin puede contribuir
+-- La capa ABIERTA del catalogo de Visual Elements: un plugin puede contribuir
 -- sus propios elementos (schema + template, nunca una funcion de render) para
 -- que el editor y un agente MCP los vean y usen, sin que el nucleo cambie.
 -- El pack se guarda como JSON; la validacion pura vive en
--- packages/atomic-elements/src/elements/element-pack.ts y se aplica al
+-- packages/visual-elements/src/elements/element-pack.ts y se aplica al
 -- guardar y al cargar. Un pack invalido se ignora al cargar (no tira abajo el
 -- catalogo entero). Ver docs/architecture/element-catalog-plugins.md.
 --
@@ -955,7 +964,7 @@ CREATE TABLE IF NOT EXISTS element_packs (
 -- La capa ABIERTA del theming por pagina: un pack instalado (marketplace,
 -- futuro slice) aporta SOLO variables CSS de la allowlist -- nunca CSS
 -- libre ni una funcion. El pack se guarda como JSON; la validacion pura
--- vive en packages/atomic-elements/src/themes/theme-pack.ts y se aplica al
+-- vive en packages/visual-elements/src/themes/theme-pack.ts y se aplica al
 -- guardar y al cargar. Un pack invalido se ignora al cargar (no tira abajo
 -- el catalogo entero). Los packs BUILTIN no se siembran aqui: viven en el
 -- codigo (BUILTIN_THEMES) y availableThemes() los fusiona con esta tabla.
@@ -1184,3 +1193,443 @@ CREATE TABLE IF NOT EXISTS resolution_budget_config (
   updated_at TEXT NOT NULL,
   updated_by TEXT NOT NULL
 );
+
+-- -----------------------------------------------------------------------------
+-- Publications del nodo editables desde /admin/publications (D1 y SQLite).
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS publications (
+  slug TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  flairs_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published')),
+  lang TEXT NOT NULL DEFAULT 'es',
+  pub_date TEXT NOT NULL,
+  publish_at TEXT,
+  author_id TEXT,
+  repost_of_json TEXT,
+  -- v21: provenance declarada (qué llave firmó cada cambio). Backfill seguro:
+  -- las filas existentes quedan en 'manual' via el DEFAULT del ALTER/CREATE.
+  provenance TEXT NOT NULL DEFAULT 'manual'
+    CHECK (provenance IN ('manual', 'auto', 'revisada', 'organizacion', 'comunidad')),
+  last_actor_did TEXT,
+  last_actor_type TEXT CHECK (last_actor_type IN ('human', 'agent', 'org', 'community')),
+  provenance_head TEXT,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_publications_status_pubdate
+  ON publications(status, pub_date DESC);
+
+-- -----------------------------------------------------------------------------
+-- Espejos de sindicación POSSE (AT Protocol / Bluesky y Mastodon).
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS posse_syndications (
+  id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL,
+  provider TEXT NOT NULL CHECK (provider IN ('atproto', 'mastodon')),
+  remote_uri TEXT NOT NULL DEFAULT '',
+  remote_url TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK (status IN ('synced', 'failed')),
+  error_message TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (slug, provider)
+);
+
+CREATE INDEX IF NOT EXISTS idx_posse_syndications_slug
+  ON posse_syndications(slug);
+
+-- -----------------------------------------------------------------------------
+-- Newsletter soberano (suscriptores con doble opt-in y registro de envíos).
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS newsletter_subscribers (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'confirmed', 'unsubscribed')),
+  confirm_token_hash TEXT,
+  unsubscribe_token_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  confirmed_at TEXT,
+  unsubscribed_at TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_newsletter_subscribers_status
+  ON newsletter_subscribers(status);
+
+CREATE INDEX IF NOT EXISTS idx_newsletter_subscribers_confirm_hash
+  ON newsletter_subscribers(confirm_token_hash);
+
+CREATE INDEX IF NOT EXISTS idx_newsletter_subscribers_unsub_hash
+  ON newsletter_subscribers(unsubscribe_token_hash);
+
+CREATE TABLE IF NOT EXISTS newsletter_deliveries (
+  id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  recipient_count INTEGER NOT NULL DEFAULT 0,
+  sent_count INTEGER NOT NULL DEFAULT 0,
+  failed_count INTEGER NOT NULL DEFAULT 0,
+  sent_by TEXT NOT NULL,
+  sent_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_newsletter_deliveries_slug
+  ON newsletter_deliveries(slug, sent_at DESC);
+
+-- -----------------------------------------------------------------------------
+-- Webmentions entrantes (W3C Webmention) con moderación fail-closed.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS webmentions (
+  id TEXT PRIMARY KEY,
+  source_url TEXT NOT NULL,
+  target_url TEXT NOT NULL,
+  target_key TEXT NOT NULL,
+  mention_type TEXT NOT NULL CHECK (mention_type IN ('mention', 'reply', 'like', 'repost')),
+  author_name TEXT,
+  author_url TEXT,
+  excerpt TEXT,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'spam')) DEFAULT 'pending',
+  verified_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (source_url, target_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_webmentions_target_status
+  ON webmentions(target_key, status);
+
+-- -----------------------------------------------------------------------------
+-- Rate limits persistentes para endpoints publicos (votos, webmentions,
+-- newsletter). Generaliza el patron de auth_rate_limits con namespace por
+-- bucket y clave hasheada (SHA-256 de IP/identificador, nunca en claro).
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public_rate_limits (
+  bucket TEXT NOT NULL,
+  key_hash TEXT NOT NULL,
+  window_start INTEGER NOT NULL,
+  count INTEGER NOT NULL,
+  PRIMARY KEY (bucket, key_hash, window_start)
+);
+
+CREATE INDEX IF NOT EXISTS idx_public_rate_limits_window
+  ON public_rate_limits(window_start);
+
+-- -----------------------------------------------------------------------------
+-- v0.9.0 PQC híbrido (FIPS 204/205): sellos de timestamp de larga vida
+-- SLH-DSA sobre GUS gt-*. Las claves públicas ML-DSA-65 y la evidencia de
+-- firmas híbridas (votos, provenance, federación, claves del nodo) viven como
+-- columnas retrocompatibles agregadas por la migración v24.
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS slh_dsa_timestamp_seals (
+  seal_id TEXT PRIMARY KEY,
+  subject_did TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  gus_timestamp TEXT NOT NULL,
+  utc_timestamp TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  alg TEXT NOT NULL,
+  key_id TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_slh_dsa_timestamp_seals_subject
+  ON slh_dsa_timestamp_seals(subject_did, gus_timestamp);
+
+-- -----------------------------------------------------------------------------
+-- Federación de contenido entre nodos Portaless firmada por did:apw.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS federated_peers (
+  id TEXT PRIMARY KEY,
+  origin TEXT NOT NULL UNIQUE,
+  did TEXT NOT NULL,
+  public_key_b64 TEXT NOT NULL,
+  display_name TEXT,
+  status TEXT NOT NULL CHECK (status IN ('active', 'paused')) DEFAULT 'active',
+  last_synced_at TEXT,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  pqc_alg TEXT,
+  ml_dsa65_public_key TEXT
+);
+
+CREATE TABLE IF NOT EXISTS federated_items (
+  id TEXT PRIMARY KEY,
+  peer_id TEXT NOT NULL REFERENCES federated_peers(id) ON DELETE CASCADE,
+  peer_origin TEXT NOT NULL,
+  peer_did TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  url TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  flairs_json TEXT NOT NULL,
+  published_at TEXT NOT NULL,
+  verified_at TEXT NOT NULL,
+  UNIQUE (peer_id, slug)
+);
+
+CREATE INDEX IF NOT EXISTS idx_federated_items_published
+  ON federated_items(published_at DESC);
+
+-- -----------------------------------------------------------------------------
+-- v21 -- Provenance declarada: actores y cadena de eventos firmada (Ed25519).
+-- Cada evento declara qué llave (did:key) firmó la creación/edición/aprobación
+-- de un target. Append-only: los triggers bloquean UPDATE y DELETE.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS actors (
+  did TEXT PRIMARY KEY,
+  type TEXT NOT NULL CHECK (type IN ('human', 'agent', 'org', 'community')),
+  display_name TEXT NOT NULL,
+  verification TEXT,
+  members_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  -- v22: verificacion de grupos (organizacion / comunidad). En bases viejas
+  -- las agrega la migracion v22 (ALTER TABLE idempotente via addColumns).
+  org_handle TEXT,
+  did_doc_url TEXT,
+  verified_at TEXT,
+  verification_proof_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS provenance_events (
+  event_id TEXT PRIMARY KEY,
+  target_type TEXT NOT NULL CHECK (target_type IN ('publication', 'page', 'vote', 'webmention')),
+  target_key TEXT NOT NULL,
+  actor_did TEXT NOT NULL,
+  actor_type TEXT NOT NULL CHECK (actor_type IN ('human', 'agent', 'org', 'community')),
+  action TEXT NOT NULL CHECK (action IN ('create', 'edit', 'approve', 'publish', 'vote')),
+  prev_hash TEXT,
+  event_hash TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  metadata_json TEXT,
+  created_at TEXT NOT NULL,
+  hybrid_alg TEXT,
+  hybrid_signature TEXT,
+  slh_seal TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_provenance_events_target
+  ON provenance_events(target_type, target_key, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_provenance_events_hash
+  ON provenance_events(event_hash);
+
+CREATE TRIGGER IF NOT EXISTS provenance_events_no_update
+  BEFORE UPDATE ON provenance_events
+  BEGIN SELECT RAISE(ABORT, 'provenance events are append-only'); END;
+
+CREATE TRIGGER IF NOT EXISTS provenance_events_no_delete
+  BEFORE DELETE ON provenance_events
+  BEGIN SELECT RAISE(ABORT, 'provenance events are append-only'); END;
+
+-- -----------------------------------------------------------------------------
+-- v22 -- Reputacion anti-Sybil (F4) y verificacion de grupos (org/comunidad).
+-- -----------------------------------------------------------------------------
+-- voter_reputation guarda el peso deterministico [0.05, 1.0] de cada did,
+-- calculado SOLO a partir de evidencia verificable en la base:
+--   - reader_conduct_jti (conducta del lector: penaliza abuso/spam),
+--   - witness_observations (testigos distintos que observaron al sujeto),
+--   - actors (verificacion de identidad/grupo: node_key, org, comunidad).
+-- Regla anti-Sybil F4: un did:key recien creado, sin testigos y sin historial
+-- de conducta queda en el piso (<= 0.15), de modo que N dids desechables no
+-- alcanzan el peso minimo para auto-certificar contenido.
+-- El calculo vive en src/lib/voter-reputation-core.mjs (puro, deterministico);
+-- esta tabla solo persiste el resultado (computed_at) para servirlo publico.
+
+CREATE TABLE IF NOT EXISTS voter_reputation (
+  did TEXT PRIMARY KEY,
+  actor_type TEXT NOT NULL DEFAULT 'human' CHECK (actor_type IN ('human', 'agent', 'org', 'community')),
+  conduct_score REAL NOT NULL DEFAULT 0,
+  witness_count INTEGER NOT NULL DEFAULT 0,
+  verified_group INTEGER NOT NULL DEFAULT 0,
+  reputation_weight REAL NOT NULL DEFAULT 0.1 CHECK (reputation_weight BETWEEN 0.05 AND 1.0),
+  computed_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_voter_reputation_weight
+  ON voter_reputation(reputation_weight DESC);
+
+-- -----------------------------------------------------------------------------
+-- v0.11.0 -- Capa de integraciones y seguridad de cuentas (Modo Nodo).
+--
+--   1. webhooks + webhook_deliveries: webhooks salientes firmados (HMAC-SHA256)
+--      con trazabilidad de entregas que nunca guarda el secreto ni la firma.
+--   2. api_keys: API keys de scopes minimos para la Content API. Solo se
+--      persiste el prefijo publico y el SHA-256 del token.
+--   3. totp_backup_codes: codigos de respaldo 2FA de un solo uso, guardados
+--      unicamente como SHA-256 del codigo normalizado.
+--
+-- Las columnas de `sessions` que necesita el listado/revocacion de sesiones
+-- (id, last_seen_at, user_agent, revoked_at) viven en la seccion
+-- @portaless/auth de schema.sql y se agregan de forma idempotente en la
+-- migracion v25 (ver packages/persistence-migrations/src/index.ts).
+--
+-- Ninguna de estas tablas guarda secretos en texto plano recuperable: el
+-- secreto de firma de un webhook se guarda sellado con AES-256-GCM
+-- (secret_enc + secret_iv) y el resto son hashes SHA-256.
+-- -----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS webhooks (
+  id TEXT PRIMARY KEY,
+  url TEXT NOT NULL,
+  secret_enc TEXT NOT NULL,
+  secret_iv TEXT NOT NULL,
+  events_json TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_webhooks_enabled ON webhooks(enabled);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  id TEXT PRIMARY KEY,
+  webhook_id TEXT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+  event TEXT NOT NULL,
+  status_code INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  delivered_at TEXT,
+  error_code TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_webhook
+  ON webhook_deliveries(webhook_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS api_keys (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  key_prefix TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE,
+  scopes_json TEXT NOT NULL,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT,
+  expires_at TEXT,
+  revoked_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_keys_prefix ON api_keys(key_prefix);
+
+CREATE TABLE IF NOT EXISTS totp_backup_codes (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  code_hash TEXT NOT NULL UNIQUE,
+  used_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_totp_backup_codes_user
+  ON totp_backup_codes(user_id, used_at);
+
+-- -----------------------------------------------------------------------------
+-- v0.12.0 -- Inbox ActivityPub real (Modo Nodo).
+--
+--   1. ap_followers: seguidores aceptados por este nodo. `actor_uri` es la
+--      clave: un actor remoto aparece una sola vez. `status` distingue
+--      'pending' (follow recibido, Accept aun no entregado) de 'accepted'
+--      (Accept entregado) y 'revoked' (Undo procesado).
+--   2. ap_inbox_activities: actividades entrantes ya procesadas, para
+--      idempotencia (replay de `activity_id`) y para almacenar Create/Note
+--      saneados. `deleted_at` es el tombstone de un Delete: la fila se conserva
+--      (asi el `activity_id` original sigue reservado y un replay no lo
+--      resucita) pero su contenido deja de ser visible.
+--
+-- Ninguna columna guarda material de firma: el payload se sanea antes de
+-- persistirse y la firma HTTP solo se valida en memoria.
+-- -----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS ap_followers (
+  actor_uri TEXT PRIMARY KEY,
+  inbox_uri TEXT NOT NULL,
+  shared_inbox_uri TEXT,
+  follow_activity_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ap_followers_status
+  ON ap_followers(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS ap_inbox_activities (
+  activity_id TEXT PRIMARY KEY,
+  actor_uri TEXT NOT NULL,
+  activity_type TEXT NOT NULL,
+  object_id TEXT,
+  payload_json TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_ap_inbox_activities_actor
+  ON ap_inbox_activities(actor_uri, received_at DESC);
+
+-- v0.14.0 (Fase R3) -- Key Event Log de did:apw y recibos de witnessing de
+-- sellos SLH-DSA (migracion v27). La cadena de eventos es append-only:
+-- (did, seq) identifica la transicion, `event_hash` es UNIQUE y
+-- `next_key_commitment` compromete la clave siguiente antes de rotarla.
+
+CREATE TABLE IF NOT EXISTS did_key_events (
+  seq INTEGER NOT NULL,
+  did TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  event_hash TEXT NOT NULL UNIQUE,
+  prev_event_hash TEXT,
+  ed25519_public_key TEXT,
+  ml_dsa65_public_key TEXT,
+  next_key_commitment TEXT,
+  reason TEXT,
+  signature_json TEXT NOT NULL,
+  occurred_at TEXT NOT NULL,
+  PRIMARY KEY (did, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_did_key_events_did
+  ON did_key_events(did, seq);
+
+CREATE TABLE IF NOT EXISTS slh_dsa_witness_receipts (
+  id TEXT PRIMARY KEY,
+  seal_hash TEXT NOT NULL,
+  gus_timestamp TEXT NOT NULL,
+  witness_id TEXT NOT NULL,
+  witness_alg TEXT NOT NULL,
+  log_url TEXT NOT NULL,
+  tree_size INTEGER NOT NULL,
+  leaf_index INTEGER NOT NULL,
+  root_hash TEXT NOT NULL,
+  inclusion_proof_json TEXT NOT NULL,
+  checkpoint_signature TEXT NOT NULL,
+  ml_dsa65_signature TEXT,
+  witnessed_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_slh_dsa_witness_receipts_seal
+  ON slh_dsa_witness_receipts(seal_hash, witnessed_at DESC);
+
+-- -----------------------------------------------------------------------------
+-- v1.9.0 (Fase 2, Lote 2.2) -- Migración v28: anti-replay de sellos GST v2
+-- -----------------------------------------------------------------------------
+-- nonce_hash (SHA-256 del nonce, nunca el nonce crudo) es PRIMARY KEY: el
+-- INSERT OR IGNORE atómico es la detección de replay (fail-closed, sin carrera
+-- TOCTOU SELECT -> INSERT). expires_at (epoch s) con índice y purga acotada
+-- (LIMIT 100) en cada escritura: ver packages/persistence-migrations/src/replay-store.ts.
+
+CREATE TABLE IF NOT EXISTS gst_replay_nonces (
+  nonce_hash TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,
+  issuer_id TEXT NOT NULL,
+  seen_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_gst_replay_nonces_expires
+  ON gst_replay_nonces(expires_at);

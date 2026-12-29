@@ -122,8 +122,94 @@ export function createPinnedFetch(requestImpl = httpsRequest) {
       resolvePromise(new Response(Readable.toWeb(res), { status, headers: responseHeaders }));
     });
     req.on("error", reject);
+    if (init.body !== undefined && init.body !== null) {
+      if (typeof init.body === "string" || init.body instanceof Uint8Array) {
+        req.write(init.body);
+      } else if (ArrayBuffer.isView(init.body)) {
+        req.write(new Uint8Array(init.body.buffer, init.body.byteOffset, init.body.byteLength));
+      } else {
+        req.write(String(init.body));
+      }
+    }
     req.end();
   });
+}
+
+export function isBlockedResolvedIp(rawIp) {
+  if (typeof rawIp !== "string") return true;
+  const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+  if (!ip) return true;
+
+  if (ip.startsWith("::ffff:")) {
+    const mapped = ip.slice(7);
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(mapped)) {
+      return isBlockedResolvedIp(mapped);
+    }
+    const hexMatch = mapped.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1], 16);
+      const lo = parseInt(hexMatch[2], 16);
+      return isBlockedResolvedIp(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`);
+    }
+    return true;
+  }
+
+  const ipv4Match = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [a, b, c, d] = ipv4Match.slice(1).map(Number);
+    if ([a, b, c, d].some((n) => n < 0 || n > 255)) return true;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 0 && c === 0) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+
+  // IPv6 private / loopback / link-local / multicast / unspecified
+  if (ip === "::" || ip === "::1") return true;
+  if (/^(fc|fd)[0-9a-f]{2}:/.test(ip)) return true;
+  if (/^fe[89ab][0-9a-f]:/.test(ip)) return true;
+  if (/^ff[0-9a-f]{2}:/.test(ip)) return true;
+  return false;
+}
+
+// F2 (Node runtime): resolves DNS before connecting, rejects any private/loopback/
+// link-local A/AAAA record, and pins the connection to the validated IP to prevent
+// DNS rebinding. (Cloudflare Workers cannot pin DNS manually; Cloudflare's edge
+// network blocks private/RFC1918/loopback IPs at the platform layer.)
+export function createNodeSsrfFetch(
+  lookupFn = async (host) => (await dnsLookup(host, { all: true, verbatim: true })).map((a) => a.address),
+  pinnedFetch = createPinnedFetch(),
+) {
+  return async (input, init = {}) => {
+    const rawUrl = typeof Request !== "undefined" && input instanceof Request ? input.url : String(input);
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new Error("ssrf_invalid_url");
+    }
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+      throw new Error("ssrf_blocked_protocol");
+    }
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
+    if (!hostname) throw new Error("ssrf_invalid_host");
+
+    const addresses = isIP(hostname) ? [hostname] : await lookupFn(hostname);
+    if (!Array.isArray(addresses) || addresses.length === 0) {
+      throw new Error("ssrf_dns_empty");
+    }
+    for (const addr of addresses) {
+      if (isBlockedResolvedIp(addr)) {
+        throw new Error(`ssrf_blocked_ip:${addr}`);
+      }
+    }
+    return pinnedFetch(parsed.toString(), init, addresses[0]);
+  };
 }
 
 function walk(dir) { if (!existsSync(dir)) return []; return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => { const path = join(dir, entry.name); return entry.isDirectory() ? walk(path) : [path]; }); }
@@ -132,8 +218,8 @@ function routeFromFile(functionsDir, file) { const relativePath = relative(funct
 function middlewarePrefix(functionsDir, file) { const parts = relative(functionsDir, file).split(sep); parts.pop(); return "/" + parts.filter(Boolean).join("/"); }
 function isPrefix(pathname, prefix) { return prefix === "/" || pathname === prefix || pathname.startsWith(prefix + "/"); }
 function methodHandler(module, method) { const suffix = method[0] + method.slice(1).toLowerCase(); return module[`onRequest${suffix}`] || module.onRequest || null; }
-function requestFromNode(req, trustedProxies = [], env = {}) { const protocol = resolveRequestProtocol(req.socket?.remoteAddress, req.headers["x-forwarded-proto"], trustedProxies, env.PORTALESS_PUBLIC_URL); const origin = `${protocol}://${req.headers.host || "localhost"}`; const headers = new Headers(); for (const [key, value] of Object.entries(req.headers)) { if (SPOOFABLE_HEADERS.has(key.toLowerCase())) continue; if (Array.isArray(value)) value.forEach((item) => headers.append(key, item)); else if (value !== undefined) headers.set(key, value); } const clientIp = resolveClientIp(req.socket?.remoteAddress, req.headers["x-forwarded-for"], trustedProxies); if (clientIp) headers.set(CLIENT_IP_HEADER, clientIp); headers.set(REQUEST_PROTO_HEADER, protocol); const hasBody = !["GET", "HEAD"].includes(req.method || "GET"); return new Request(new URL(req.url || "/", origin), { method: req.method, headers, body: hasBody ? Readable.toWeb(req) : undefined, duplex: hasBody ? "half" : undefined }); }
-async function sendNodeResponse(rawResponse, res) { const response = withSecurityHeaders(rawResponse); res.statusCode = response.status; res.statusMessage = response.statusText || res.statusMessage; for (const [key, value] of response.headers) res.setHeader(key, value); const setCookies = typeof response.headers.getSetCookie === "function" ? response.headers.getSetCookie() : []; if (setCookies.length) res.setHeader("set-cookie", setCookies); if (!response.body) return res.end(); try { await pipeline(Readable.fromWeb(response.body), res); } catch { if (!res.destroyed) res.destroy(); } }
+export function requestFromNode(req, trustedProxies = [], env = {}) { const protocol = resolveRequestProtocol(req.socket?.remoteAddress, req.headers["x-forwarded-proto"], trustedProxies, env.PORTALESS_PUBLIC_URL); const origin = `${protocol}://${req.headers.host || "localhost"}`; const headers = new Headers(); for (const [key, value] of Object.entries(req.headers)) { if (SPOOFABLE_HEADERS.has(key.toLowerCase())) continue; if (Array.isArray(value)) value.forEach((item) => headers.append(key, item)); else if (value !== undefined) headers.set(key, value); } const clientIp = resolveClientIp(req.socket?.remoteAddress, req.headers["x-forwarded-for"], trustedProxies); if (clientIp) headers.set(CLIENT_IP_HEADER, clientIp); headers.set(REQUEST_PROTO_HEADER, protocol); const hasBody = !["GET", "HEAD"].includes(req.method || "GET"); return new Request(new URL(req.url || "/", origin), { method: req.method, headers, body: hasBody ? Readable.toWeb(req) : undefined, duplex: hasBody ? "half" : undefined }); }
+async function sendNodeResponse(rawResponse, res, request) { const response = withSecurityHeaders(rawResponse, request); res.statusCode = response.status; res.statusMessage = response.statusText || res.statusMessage; for (const [key, value] of response.headers) res.setHeader(key, value); const setCookies = typeof response.headers.getSetCookie === "function" ? response.headers.getSetCookie() : []; if (setCookies.length) res.setHeader("set-cookie", setCookies); if (!response.body) return res.end(); try { await pipeline(Readable.fromWeb(response.body), res); } catch { if (!res.destroyed) res.destroy(); } }
 // Paridad con Cloudflare Pages: si una Function no exporta handler para el metodo,
 // Pages continua hacia los assets estaticos. Solo se cae al estatico si el archivo
 // existe de verdad (no el fallback 404.html).
@@ -164,27 +250,49 @@ export function createAssetsBinding(staticDir) {
 // strings) y para que el resto de las variables se siga leyendo en vivo.
 // Si la plataforma ya trae su propio ASSETS, se respeta. APW v1.2: marca el
 // runtime y expone lookup DNS solo al self-host para guards anti-SSRF.
-function withRuntimeBindings(env, assets, directoryFetcher) {
+function withRuntimeBindings(env, assets, directoryFetcher, ssrfFetch) {
   const dnsLookupAll = async (host) => (await dnsLookup(host, { all: true, verbatim: true })).map((address) => address.address);
   return new Proxy(env, {
     get: (target, key, receiver) => {
       if (key === "__PORTALESS_RUNTIME") return "node";
       if (key === "__PORTALESS_DNS_LOOKUP") return dnsLookupAll;
       if (key === "__PORTALESS_DIRECTORY_FETCHER") return directoryFetcher;
+      if (key === "__PORTALESS_SSRF_FETCH") return target.__PORTALESS_SSRF_FETCH || ssrfFetch;
+      if (key === "__webmentionFetch") return target.__webmentionFetch || ssrfFetch;
+      if (key === "__federationFetch") return target.__federationFetch || ssrfFetch;
+      if (key === "__witnessFetch") return target.__witnessFetch || ssrfFetch;
+      if (key === "__applinsFetch") return target.__applinsFetch || ssrfFetch;
+      if (key === "__webhookFetch") return target.__webhookFetch || ssrfFetch;
+      if (key === "__apFetch") return target.__apFetch || ssrfFetch;
       if (key === "ASSETS") return target.ASSETS || assets;
       return Reflect.get(target, key, receiver);
     },
-    has: (target, key) => key === "ASSETS" || key === "__PORTALESS_RUNTIME" || key === "__PORTALESS_DNS_LOOKUP" || key === "__PORTALESS_DIRECTORY_FETCHER" || Reflect.has(target, key),
+    has: (target, key) =>
+      key === "ASSETS" ||
+      key === "__PORTALESS_RUNTIME" ||
+      key === "__PORTALESS_DNS_LOOKUP" ||
+      key === "__PORTALESS_DIRECTORY_FETCHER" ||
+      key === "__PORTALESS_SSRF_FETCH" ||
+      key === "__webmentionFetch" ||
+      key === "__federationFetch" ||
+      key === "__witnessFetch" ||
+      key === "__applinsFetch" ||
+      key === "__webhookFetch" ||
+      key === "__apFetch" ||
+      Reflect.has(target, key),
   });
 }
 
 export async function createSelfHostServer(options = {}) {
   const rootDir = resolve(options.rootDir || process.cwd()); const functionsDir = resolve(options.functionsDir || join(rootDir, "functions")); const staticDir = resolve(options.staticDir || join(rootDir, "dist")); const env = options.env || process.env;
+  const dnsLookupAll = async (host) => (await dnsLookup(host, { all: true, verbatim: true })).map((address) => address.address);
+  const pinnedFetch = createPinnedFetch();
   const directoryFetcher = createSafeFetcher({
-    lookup: async (host) => (await dnsLookup(host, { all: true, verbatim: true })).map((address) => address.address),
-    fetchPinned: createPinnedFetch(),
+    lookup: dnsLookupAll,
+    fetchPinned: pinnedFetch,
   });
-  const runtimeEnv = withRuntimeBindings(env, createAssetsBinding(staticDir), directoryFetcher);
+  const ssrfFetch = createNodeSsrfFetch(dnsLookupAll, pinnedFetch);
+  const runtimeEnv = withRuntimeBindings(env, createAssetsBinding(staticDir), directoryFetcher, ssrfFetch);
   const trustedProxies = parseTrustedProxies(env.PORTALESS_TRUSTED_PROXIES);
   const sourceFiles = walk(functionsDir).filter((file) => file.endsWith(".js"));
   const handlers = sourceFiles.filter((file) => !file.endsWith(`${sep}_middleware.js`)).map((file) => ({ file, ...routeFromFile(functionsDir, file) }));
@@ -203,7 +311,8 @@ return createServer(async (req, res) => {
     return await sendNodeResponse(Response.json({ error: "server_busy" }, { status: 503, headers: { "retry-after": "1" } }), res);
   }
   activeRequests += 1;
-  try { const request = requestFromNode(req, trustedProxies, env); const url = new URL(request.url); if (url.pathname === "/healthz") return await sendNodeResponse(Response.json({ ok: true, runtime: "portaless-node", sqlite: Boolean(env.PORTALESS_SQLITE_PATH) }, { headers: { "cache-control": "no-store" } }), res); const route = handlers.find((entry) => entry.matcher.test(url.pathname)); const activeMiddleware = middlewares.filter((entry) => isPrefix(url.pathname, entry.prefix)); const data = {}; const params = {}; if (route) { const match = url.pathname.match(route.matcher); route.keys.forEach((key, index) => { params[key] = decodeURIComponent(match[index + 1]); }); } const context = { request, env: runtimeEnv, params, data, next: null }; const finish = async () => { context.next = () => staticResponse(staticDir, url.pathname); if (!route) return context.next(); const module = await load(route.file); const handler = methodHandler(module, request.method); if (!handler) { if (await staticFileExists(staticDir, url.pathname)) return staticResponse(staticDir, url.pathname); const allowed = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].filter((method) => methodHandler(module, method)); return new Response("Method Not Allowed", { status: 405, headers: { allow: allowed.join(", ") } }); } return handler(context); }; let middlewareIndex = 0; context.next = async () => { if (middlewareIndex >= activeMiddleware.length) return finish(); const entry = activeMiddleware[middlewareIndex++]; const module = await load(entry.file); if (typeof module.onRequest !== "function") throw new Error(`Middleware sin onRequest: ${entry.file}`); return module.onRequest(context); }; return await sendNodeResponse(await context.next(), res); } catch (error) { console.error("[Portaless Node Runtime]", error); return await sendNodeResponse(Response.json({ error: "internal_server_error" }, { status: 500 }), res); } finally { activeRequests -= 1; } });
+  let request;
+  try { request = requestFromNode(req, trustedProxies, env); const url = new URL(request.url); if (url.pathname === "/healthz") return await sendNodeResponse(Response.json({ ok: true, runtime: "portaless-node", sqlite: Boolean(env.PORTALESS_SQLITE_PATH) }, { headers: { "cache-control": "no-store" } }), res, request); const route = handlers.find((entry) => entry.matcher.test(url.pathname)); const activeMiddleware = middlewares.filter((entry) => isPrefix(url.pathname, entry.prefix)); const data = {}; const params = {}; if (route) { const match = url.pathname.match(route.matcher); route.keys.forEach((key, index) => { params[key] = decodeURIComponent(match[index + 1]); }); } const context = { request, env: runtimeEnv, params, data, next: null }; const finish = async () => { context.next = () => staticResponse(staticDir, url.pathname); if (!route) return context.next(); const module = await load(route.file); const handler = methodHandler(module, request.method); if (!handler) { if (await staticFileExists(staticDir, url.pathname)) return staticResponse(staticDir, url.pathname); const allowed = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].filter((method) => methodHandler(module, method)); return new Response("Method Not Allowed", { status: 405, headers: { allow: allowed.join(", ") } }); } return handler(context); }; let middlewareIndex = 0; context.next = async () => { if (middlewareIndex >= activeMiddleware.length) return finish(); const entry = activeMiddleware[middlewareIndex++]; const module = await load(entry.file); if (typeof module.onRequest !== "function") throw new Error(`Middleware sin onRequest: ${entry.file}`); return module.onRequest(context); }; return await sendNodeResponse(await context.next(), res, request); } catch (error) { console.error("[Portaless Node Runtime]", error); return await sendNodeResponse(Response.json({ error: "internal_server_error" }, { status: 500 }), res, request); } finally { activeRequests -= 1; } });
 }
 export function validatePublicUrl(value) { const raw = String(value || "").trim(); if (!raw) return null; try { const url = new URL(raw); if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) return null; return url.origin; } catch { return null; } }
 export async function startSelfHostServer(options = {}) { const env = options.env || process.env; if (!env.PORTALESS_SQLITE_PATH) throw new Error("PORTALESS_SQLITE_PATH es obligatoria para iniciar Portaless self-hosted."); if (!validatePublicUrl(env.PORTALESS_PUBLIC_URL)) throw new Error("PORTALESS_PUBLIC_URL es obligatoria y debe ser una URL http(s) valida para iniciar Portaless self-hosted."); const server = await createSelfHostServer(options); const port = Number(env.PORT || 3000); const host = env.HOST || "0.0.0.0"; await new Promise((ok, fail) => { server.once("error", fail); server.listen(port, host, ok); }); console.log(`Portaless self-hosted escuchando en http://${host}:${port} (publico: ${validatePublicUrl(env.PORTALESS_PUBLIC_URL)})`); return server; }
