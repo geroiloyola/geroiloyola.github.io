@@ -35,7 +35,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: geroiloyola/portaless/.github/workflows/reusable-upgrade.yml@v2.3.2
+    uses: geroiloyola/portaless/.github/workflows/reusable-upgrade.yml@v2.3.5
     with:
       target_version: ${{ inputs.target_version }}
       dry_run: ${{ inputs.dry_run }}
