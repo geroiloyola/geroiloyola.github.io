@@ -12,6 +12,7 @@ import { resolvePostLanguageVariants, postHreflangAlternates, postHref } from ".
 import { getSiteUrl } from "../../lib/seo";
 import { ecosystemPageTheme, ecosystemPageThemeModes } from "../../lib/ecosystem-theme";
 import { publishedPosts } from "../../lib/llms-txt";
+import { isProtectedAccess, normalizePostAccess, COMMERCE_CATALOG_PATH } from "../../lib/post-access";
 import { isPubliclyPublishable } from "@portaless/deploy-engine/draft-filter";
 
 export async function getStaticPaths() {
@@ -35,9 +36,18 @@ import {
 } from "../../lib/lineage-summary";
 import headerConfigJson from "../../config/header.json";
 import { normalizeHeaderConfig } from "../../lib/header-config";
+import { buildBlogPostingJsonLd, readConfiguredSiteDid, serializeJsonLd } from "../../lib/blog-jsonld";
+import ApplinSlot from "../../components/applins/ApplinSlot.astro";
+import { normalizeUiLocale } from "../../lib/applin-slots";
 
 const { post } = Astro.props;
-const { Content } = await render(post);
+// M-20A (paywall fail-closed): un post con access !== "public" NUNCA renderiza
+// su cuerpo en el HTML estatico. Ni siquiera se llama a render(): el cuerpo no
+// existe en esta pagina (cero bytes en dist/ ni en props serializadas).
+const access = normalizePostAccess(post.data.access);
+const protectedPost = isProtectedAccess(post.data.access);
+const { Content } = protectedPost ? { Content: null } : await render(post);
+const teaser = typeof post.data.teaser === "string" ? post.data.teaser : null;
 const profile = getSiteProfileConfig(process.env);
 const headerCfg = normalizeHeaderConfig(headerConfigJson);
 const markdownUrl = `${import.meta.env.BASE_URL.replace(/\/$/, "")}/blog/${post.id}.md`;
@@ -103,10 +113,36 @@ const languageAlternate = langVariants.other
       compact: true,
     }
   : undefined;
+
+// JSON-LD BlogPosting: publisher.identifier did:apw solo cuando el sitio tiene
+// una identidad did:apw configurada (declaración del sitio, no prueba).
+// Paywall fail-closed: para access !== "public" solo se usan metadatos públicos.
+const configuredSiteDid = readConfiguredSiteDid(process.env);
+const uiLocale = normalizeUiLocale(certLang);
+const blogJsonLd = buildBlogPostingJsonLd(
+  {
+    title: post.data.title,
+    description: post.data.description,
+    teaser: teaser,
+    access: access,
+    pubDate: post.data.pubDate,
+    url: String(Astro.url),
+    inLanguage: certLang,
+    tags: post.data.tags ?? null,
+  },
+  {
+    name: siteOwner ?? "Portaless",
+    url: siteUrlForAlts,
+    did: configuredSiteDid,
+  }
+);
 ---
-<BaseLayout title={`${post.data.title} — Portaless`} description={post.data.description} markdownUrl={markdownUrl} pageTheme={pageTheme} pageThemeModes={pageThemeModes} lang={certLang} alternates={hreflangAlternates} languageAlternate={languageAlternate}>
+<BaseLayout title={`${post.data.title} — Portaless`} description={post.data.description} markdownUrl={markdownUrl} pageTheme={pageTheme} pageThemeModes={pageThemeModes} lang={certLang} alternates={hreflangAlternates} languageAlternate={languageAlternate} access={access}>
   <Fragment slot="head">
     <title>{`${post.data.title} — Portaless`}</title>
+    {blogJsonLd && (
+      <script type="application/ld+json" set:html={serializeJsonLd(blogJsonLd)} />
+    )}
     <meta name="description" content={post.data.description} />
     {apwc && (
       <Fragment>
@@ -128,6 +164,7 @@ const languageAlternate = langVariants.other
       base={import.meta.env.BASE_URL}
       showModalTrigger={false}
     />
+    <ApplinSlot slot="post.meta" slug={post.id} locale={uiLocale} />
     {repostOf && (
       <aside class="pub-repost-card" aria-label={getRepostLabel(repostOf.kind)}>
         <p class="pub-repost-meta">
@@ -144,15 +181,29 @@ const languageAlternate = langVariants.other
         {repostOf.excerpt && <blockquote class="pub-repost-excerpt">{repostOf.excerpt}</blockquote>}
       </aside>
     )}
-    <div class="e-content">
-      <Content />
-    </div>
+    {protectedPost ? (
+      <div class="e-content paywall-teaser" data-access={access}>
+        {teaser && <p class="paywall-teaser-text">{teaser}</p>}
+        {!teaser && post.data.description && <p class="paywall-teaser-text">{post.data.description}</p>}
+        <p class="paywall-note">
+          Este contenido requiere {access === "paid" ? "adquirir el acceso" : "una membresía"}.
+          {post.data.offerSlug && <> Oferta: <strong>{post.data.offerSlug}</strong>.</>}{" "}
+          Consulta las condiciones, el desbloqueo y el acceso de lectores en el{" "}
+          <a href={`${import.meta.env.BASE_URL.replace(/\/$/, "")}${COMMERCE_CATALOG_PATH}`}>catálogo para agentes</a>.
+        </p>
+      </div>
+    ) : (
+      <div class="e-content">
+        {Content && <Content />}
+      </div>
+    )}
     <PublicationTrustFooter
       provenance={provenance}
       certification={certification}
       lang={certLang}
       showLineageLink={Boolean(apwc || provenance)}
     />
+    <ApplinSlot slot="post.footer" slug={post.id} locale={uiLocale} />
   </article>
   <WebmentionsList target={`/blog/${post.id}/`} />
   {profile.features.projections && (
@@ -173,5 +224,17 @@ const languageAlternate = langVariants.other
     border-top: 1px solid var(--panel-border, #e4e6c3);
     color: var(--muted, #6e6653);
     font-size: 0.9rem;
+  }
+  .paywall-teaser-text {
+    font-size: 1.05rem;
+    line-height: 1.6;
+  }
+  .paywall-note {
+    margin-top: var(--space-4, 16px);
+    padding: var(--space-4, 16px);
+    border: 1px solid var(--panel-border, #e4e6c3);
+    border-radius: var(--ad-r-sm, 6px);
+    color: var(--muted, #6e6653);
+    font-size: 0.95rem;
   }
 </style>
